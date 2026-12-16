@@ -25,7 +25,7 @@ The script:
 5. records the anomalies met and a final summary in ``output/<base>/<base>.log``
    (the summary is also shown on the console).
 
-Python 3.13. Third-party dependencies: ``packaging``, ``XlsxWriter``, ``fpdf2``.
+Python 3.14. Third-party dependencies: ``packaging``, ``XlsxWriter``, ``fpdf2``.
 """
 
 from __future__ import annotations

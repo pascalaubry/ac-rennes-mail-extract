@@ -201,13 +201,13 @@ L'archive se décompresse en `store*/part*/<compte>.export/`. Dans ce dossier :
 
 ### Prérequis
 
-- **Python 3.13** ou plus récent.
+- **Python 3.14** ou plus récent.
 
 ### Installation
 
 ```
-py -3.13 -m venv .venv-3.13
-.venv-3.13\Scripts\activate
+py -3.14 -m venv .venv-3.14
+.venv-3.14\Scripts\activate
 pip install -e .
 ```
 
