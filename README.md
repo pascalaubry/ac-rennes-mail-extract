@@ -86,6 +86,7 @@ Le résultat du programme se présente sous cette hiérarchie de dossier et fich
 output/
 └── <compte>/
     ├── <compte>.log           ← journal : anomalies et bilan du traitement
+    ├── <compte>.sha256        ← empreintes SHA-256 de tous les fichiers ci-dessous
     ├── <compte>.xlsx          ← index global (tous les messages)
     ├── <compte>.pdf           ← le même index, en PDF
     ├── <compte>-2018.xlsx     ← index de l'année 2018 uniquement
@@ -116,6 +117,21 @@ Pour rester utilisables sous Windows :
   pas 180 caractères (il reste ainsi environ 80 caractères pour le dossier
   de décompression).
 
+En fin de traitement, chaque archive ZIP est relue en entier pour vérifier
+son intégrité (le résultat figure dans le bilan, et le programme se termine
+en erreur si une archive est défectueuse). Le fichier `<compte>.sha256` donne
+ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, XLSX, PDF, journal),
+au format de `sha256sum`. Pour vérifier plus tard qu'un fichier n'a pas été
+modifié, sous Windows :
+
+```
+Get-FileHash -Algorithm SHA256 <compte>-2019.zip
+```
+
+et comparer avec la ligne correspondante de `<compte>.sha256`. L'empreinte de
+chaque message (colonne `sha256` des classeurs) permet le même contrôle pour
+un `.eml` extrait d'une archive.
+
 Le journal `<compte>.log` (texte UTF-8, chemins relatifs au dossier du
 programme) indique la version du programme,
 l'archive, les années traitées, puis les anomalies rencontrées (messages sans
@@ -142,6 +158,7 @@ sur l'année.
 | `duplicate_of`      | Pour un doublon, `<zip>/<chemin>` de la première occurrence.      |
 | `zip`               | Nom de l'archive ZIP contenant le message.                        |
 | `output_file`       | Chemin du `.eml` dans l'archive ZIP.                              |
+| `sha256`            | Empreinte SHA-256 du `.eml` (absente des PDF).                    |
 
 Chaque classeur est accompagné d'une version PDF (`<compte>.pdf`,
 `<compte>-<année>.pdf`) : mêmes colonnes et mêmes lignes, une ligne par

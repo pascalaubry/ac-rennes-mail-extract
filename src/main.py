@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import importlib.metadata
 import io
 import logging
@@ -605,12 +606,15 @@ class IndexTables:
         self._xlsx = _XlsxTable(directory / f"{stem}.xlsx", INDEX_COLUMNS)
         self._pdf = _PdfTable(
             directory / f"{stem}.pdf", stem,
-            [(header, pdf_width) for header, _, _, pdf_width in INDEX_COLUMNS_PDF],
+            [(header, pdf_width) for header, _, _, pdf_width in INDEX_COLUMNS_PDF
+             if pdf_width],
         )
+        # columns kept in the PDF (width > 0)
+        self._pdf_cols = [i for i, c in enumerate(INDEX_COLUMNS_PDF) if c[3]]
 
     def append(self, values: list[object]) -> None:
         self._xlsx.append(values)
-        self._pdf.append(values)
+        self._pdf.append([values[i] for i in self._pdf_cols])
 
     def close(self) -> None:
         try:
@@ -727,13 +731,57 @@ INDEX_COLUMNS: list[tuple[str, int, str]] = [
     ("duplicate_of", 80, "text"),
     ("zip", 30, "text"),
     ("output_file", 100, "text"),
+    ("sha256", 66, "text"),
 ]
-# the same columns, with their width in the PDF indexes (mm, 404 in all)
+# the same columns, with their width in the PDF indexes (mm, 404 in all; 0 =
+# left out: a SHA-256 cut to fit a column would be of no use)
 INDEX_COLUMNS_PDF: list[tuple[str, int, str, float]] = [
     (*column, pdf_width) for column, pdf_width in zip(INDEX_COLUMNS, [
-        8, 30, 27, 75, 35, 33, 20, 12, 10, 13, 28, 25, 22, 66,
+        8, 30, 27, 75, 35, 33, 20, 12, 10, 13, 28, 25, 22, 66, 0,
     ], strict=True)
 ]
+
+
+def verify_zips(paths: list[Path]) -> list[str]:
+    """Re-read every entry of the zips (which checks its CRC); return the
+    problems found, as ``"<zip>: <error>"``."""
+    infos: list[tuple[Path, list[zipfile.ZipInfo]]] = []
+    for path in paths:
+        with zipfile.ZipFile(path) as zf:
+            infos.append((path, zf.infolist()))
+    bar = ProgressBar(sum(i.file_size for _, entries in infos for i in entries))
+    problems: list[str] = []
+    for path, entries in infos:
+        bar.update(label=f"vérification {path.name}", force=True)
+        try:
+            with zipfile.ZipFile(path) as zf:
+                for info in entries:
+                    with zf.open(info) as fh:
+                        while chunk := fh.read(1024 * 1024):
+                            bar.update(add=len(chunk))
+        except (zipfile.BadZipFile, OSError) as exc:
+            problems.append(f"{path.name} : {exc}")
+    bar.close()
+    return problems
+
+
+def write_checksums(directory: Path, sums_path: Path) -> None:
+    """Write the SHA-256 of every file of ``directory`` into ``sums_path``, in
+    the ``sha256sum`` format (``<hash> *<name>``), checkable with
+    ``sha256sum -c`` or compared with PowerShell's ``Get-FileHash``."""
+    files = sorted(f for f in directory.iterdir() if f.is_file() and f != sums_path)
+    bar = ProgressBar(sum(f.stat().st_size for f in files))
+    lines: list[str] = []
+    for f in files:
+        bar.update(label=f"empreinte {f.name}", force=True)
+        digest = hashlib.sha256()
+        with f.open("rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                digest.update(chunk)
+                bar.update(add=len(chunk))
+        lines.append(f"{digest.hexdigest()} *{f.name}\n")
+    bar.close()
+    sums_path.write_text("".join(lines), encoding="utf-8", newline="\n")
 
 
 def relative_path(path: Path) -> str:
@@ -897,6 +945,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                             meta.subject, meta.from_addr, meta.to_addrs,
                             meta.cc_addrs, meta.bcc_addrs, len(msg), meta.attachments,
                             meta.message_id, duplicate_of, yzip.path.name, arcname,
+                            hashlib.sha256(msg).hexdigest(),
                         ]
                         index.append(row)
                         tables[year].append(row)
@@ -922,6 +971,10 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         print(f"Attention : impossible de supprimer {extract_root} : {exc}")
 
     shortened = sum(z.shortened for z in zips.values())
+    problems: list[str] = []
+    if zips:
+        print("Vérification des archives ZIP...")
+        problems = verify_zips([zips[y].path for y in sorted(zips)])
     with report.path.open("a", encoding="utf-8", newline="\r\n") as log:
         def show(text: str = "", log_text: str | None = None) -> None:
             """Console and journal; ``log_text`` replaces ``text`` in the
@@ -944,8 +997,19 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         show(f"  Doublons (même Message-ID) : {thousands(duplicates)}")
         show(f"  Noms de fichiers raccourcis : {thousands(shortened)}")
         show(f"  Anomalies : {thousands(report.anomalies)}")
-        print(f"Journal : {report.path}")
-    return 0
+        if problems:
+            show("  Vérification des ZIP : ÉCHEC")
+            for problem in problems:
+                show(f"    {problem}")
+        elif zips:
+            show("  Vérification des ZIP : OK")
+        show(f"  Empreintes SHA-256 : {base}.sha256")
+    print("Calcul des empreintes SHA-256...")
+    sums_path = base_dir / f"{base}.sha256"
+    write_checksums(base_dir, sums_path)
+    print(f"Journal : {report.path}")
+    print(f"Empreintes : {sums_path}")
+    return 1 if problems else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
