@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools ~= 84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ac-rennes-mail-extract"
-version = "1.1.0"
+version = "1.2.0"
 description = "Traitement des archives de boites à lettres de l'Académie de Rennes, pour archivage (extraction des fichiers au format EML, groupés par année avec la hiérarchie d'origine des messages, et production de fichiers d'index pour faciliter les recherches)."
 requires-python = ">=3.14"
 dependencies = [
-  "packaging ~= 26.3",
-  "XlsxWriter ~= 3.2",
-  "fpdf2 ~= 2.8",
+  "packaging ~= 26.4",
+  "XlsxWriter ~= 3.3.6",
+  "fpdf2 ~= 2.9.0",
 ]
 
 [project.scripts]
@@ -22,15 +22,15 @@ py-modules = ["main", "progress_bar"]
 
 [project.optional-dependencies]
 lint = [
-  "mypy ~= 2.3.1",
-  "pipdeptree",
-  "pre-commit",
-  "ruff ~= 0.16.6",
-  "validate-pyproject",
+  "mypy ~= 2.4.1",
+  "pipdeptree ~= 4.2.23",
+  "pre-commit ~= 4.7.0",
+  "ruff ~= 0.17.7",
+  "validate-pyproject ~= 0.27",
 ]
 
 build_exe = [
-  "pyinstaller ~= 6.22.2",
+  "pyinstaller ~= 6.22.3",
 ]
 
 test = [
