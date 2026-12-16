@@ -347,6 +347,39 @@ def safe_component(name: str) -> str:
     return name
 
 
+class AlreadyRunning(Exception):
+    """Another run is already processing the same archive."""
+
+
+@contextlib.contextmanager
+def single_run(lock_path: Path, base: str) -> Generator[None]:
+    """Hold an exclusive lock on ``lock_path`` while processing ``base``, so that
+    a second run cannot wipe the ``tmp/<base>`` and ``output/<base>`` of the
+    first one. The lock belongs to the process: the system releases it if the
+    program stops in any way, so a crash never leaves a stale lock behind."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+b")
+    try:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise AlreadyRunning(
+                f"Un traitement de {base!r} est déjà en cours "
+                f"(verrou {lock_path}). Attendez qu'il se termine."
+            ) from None
+        yield
+    finally:
+        fh.close()  # releases the lock
+    with contextlib.suppress(OSError):
+        lock_path.unlink()
+
+
 def zip_date_time(when: dt.datetime | None) -> tuple[int, int, int, int, int, int]:
     """The date stored for a zip entry: the message's own date (as written in
     the message, like the file name), the extraction time when it is unknown.
@@ -756,7 +789,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     extract_root = tmp_dir / base
     if extract_root.exists():
         print(f"Nettoyage des extractions précédentes : {extract_root}")
-        robust_rmtree(extract_root)
+        rmtree_interactive(extract_root)
     extract_root.mkdir(parents=True, exist_ok=True)
 
     base_dir = output_dir / base
@@ -947,11 +980,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base = choose_base(args.archives_dir)
         scope_label, min_year, max_year = choose_year_scope(dt.datetime.now().year)
-        return process(
-            base, args.archives_dir, args.tmp_dir, args.output_dir, limit,
-            min_year, max_year, scope_label,
-        )
-    except (FileNotFoundError, tarfile.TarError) as exc:
+        with single_run(args.tmp_dir / f"{base}.lock", base):
+            return process(
+                base, args.archives_dir, args.tmp_dir, args.output_dir, limit,
+                min_year, max_year, scope_label,
+            )
+    except (FileNotFoundError, tarfile.TarError, AlreadyRunning) as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

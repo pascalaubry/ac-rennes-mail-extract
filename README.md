@@ -55,6 +55,12 @@ fichiers raccourcis et nombre d'anomalies.
 
 > Relancer le traitement **efface** d'abord `tmp/<compte>/` et `output/<compte>/`
 > puis recommence de zéro (`<compte>` = nom de l'archive sans extension).
+>
+> Un seul traitement d'une même archive peut tourner à la fois : un second
+> lancement s'arrête avec le message « Un traitement de <compte> est déjà en
+> cours » (verrou `tmp/<compte>.lock`). Si un fichier de `tmp/` ou de `output/`
+> ne peut pas être supprimé (fichier ouvert, synchronisation…), le programme
+> le signale et propose de réessayer.
 
 Les options suivantes sont disponibles :
 
