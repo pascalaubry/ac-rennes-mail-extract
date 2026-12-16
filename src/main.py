@@ -50,7 +50,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from email.header import decode_header
 from email.message import Message
-from email.parser import BytesHeaderParser
+from email.parser import BytesHeaderParser, BytesParser
 from email.policy import compat32
 from email.utils import getaddresses, parsedate_to_datetime
 from pathlib import Path
@@ -278,6 +278,26 @@ def _addresses(headers: Message, name: str) -> str:
 _ATTACHMENT_RE = re.compile(rb"^Content-Disposition:[ \t]*attachment", re.IGNORECASE | re.MULTILINE)
 
 
+def count_attachments(raw: bytes) -> int:
+    """Number of attached files: every MIME part declared as an attachment or
+    carrying a file name (``Content-Disposition: ...; filename=`` or
+    ``Content-Type: ...; name=``), which also counts the inline images and
+    files that some clients send without "attachment". Falls back to counting
+    "Content-Disposition: attachment" lines if the MIME structure is broken."""
+    try:
+        msg = BytesParser(policy=compat32).parsebytes(raw)
+        return sum(
+            1 for part in msg.walk()
+            if not part.is_multipart() and (
+                part.get_filename()
+                or str(part.get("Content-Disposition", "")).strip().lower()
+                .startswith("attachment")
+            )
+        )
+    except Exception:  # noqa: BLE001 -- any parsing failure: rough count
+        return len(_ATTACHMENT_RE.findall(raw))
+
+
 @dataclass(frozen=True, slots=True)
 class MessageMeta:
     when: dt.datetime | None
@@ -287,7 +307,7 @@ class MessageMeta:
     cc_addrs: str
     bcc_addrs: str
     message_id: str
-    attachments: int  # parts declared "Content-Disposition: attachment"
+    attachments: int  # attached files, inline ones included
 
 
 def message_meta(raw: bytes) -> MessageMeta:
@@ -314,7 +334,7 @@ def message_meta(raw: bytes) -> MessageMeta:
         cc_addrs=_addresses(headers, "Cc"),
         bcc_addrs=_addresses(headers, "Bcc"),
         message_id=message_id,
-        attachments=len(_ATTACHMENT_RE.findall(raw)),
+        attachments=count_attachments(raw),
     )
 
 

@@ -79,6 +79,20 @@ def test_message_meta_reads_headers() -> None:
     assert meta.attachments == 2
 
 
+def test_count_attachments_includes_inline_files() -> None:
+    raw = message(
+        "Wed Nov 20 19:10:03 2019",
+        "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b",
+        "--b\nContent-Type: text/plain\n\ntexte\n"
+        "--b\nContent-Type: image/png; name=logo.png\n"
+        "Content-Disposition: inline; filename=logo.png\n\nxx\n"
+        "--b\nContent-Type: application/pdf; name=old-style.pdf\n\nyy\n"
+        "--b\nContent-Disposition: attachment\n\nzz\n"
+        "--b--\n",
+    )
+    assert main.count_attachments(raw) == 3  # the text part is not one
+
+
 def test_message_meta_falls_back_to_envelope_date() -> None:
     meta = main.message_meta(message("Wed Nov 20 19:10:03 2019", "Date: n'importe quoi"))
     assert meta.when == dt.datetime(2019, 11, 20, 19, 10, 3)  # noqa: DTZ001 (naive)

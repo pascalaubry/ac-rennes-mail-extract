@@ -159,7 +159,7 @@ sur l'année.
 | `from`              | Adresse de l'expéditeur.                                          |
 | `to` / `cc` / `bcc` | Adresses des destinataires, séparées par des virgules.            |
 | `size`              | Taille du message en octets.                                      |
-| `attachments`       | Nombre de pièces jointes déclarées.                               |
+| `attachments`       | Nombre de pièces jointes, images et fichiers « inline » compris.  |
 | `message_id`        | Identifiant unique du message (`Message-ID`).                     |
 | `duplicate_of`      | Pour un doublon, `<zip>/<chemin>` de la première occurrence.      |
 | `zip`               | Nom de l'archive ZIP contenant le message.                        |
