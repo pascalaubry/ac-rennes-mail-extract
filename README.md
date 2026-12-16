@@ -33,9 +33,13 @@ S'il y en a plusieurs, un menu propose de choisir.
 
 Une fois l'archive choisie, un menu demande quelles années traiter :
 
-1. toutes les années (jusqu'à l'année en cours) ;
-2. toutes les années passées (jusqu'à l'année précédente, donc sans l'année en cours) ;
-3. l'année précédente seulement.
+1. toutes les années passées jusqu'à l'année en cours : premier archivage,
+   complet, de la boite d'une personne ayant quitté le rectorat ;
+2. toutes les années passées jusqu'à l'année précédente (donc sans l'année
+   en cours) : premier archivage d'une boite, avant un archivage manuel les
+   années suivantes ;
+3. l'année précédente seulement : archivage annuel d'une boite déjà archivée
+   l'année précédente.
 
 Les messages sans date exploitable sont toujours traités, quel que soit ce choix.
 

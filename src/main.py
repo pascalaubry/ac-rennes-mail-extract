@@ -143,9 +143,9 @@ def choose_year_scope(current_year: int) -> tuple[str, int | None, int | None]:
     here -- see ``in_year_scope``."""
     previous_year = current_year - 1
     options: list[tuple[str, int | None, int | None]] = [
-        (f"Toutes les années (jusqu'à {current_year})", None, current_year),
-        (f"Toutes les années passées (jusqu'à {previous_year})", None, previous_year),
-        (f"L'année {previous_year} seulement", previous_year, previous_year),
+        (f"Toutes les années passées jusqu'à {current_year} (premier archivage, complet, pour une personne ayant quitté le rectorat)", None, current_year),
+        (f"Toutes les années passées jusqu'à {previous_year} (premier archivage, avant archivage manuel les années suivantes)", None, previous_year),
+        (f"L'année {previous_year} seulement (archivage annuel d'une boite déjà archivée l'année précédente)", previous_year, previous_year),
     ]
     print("Quelles années faut-il traiter ?")
     for i, (label, _, _) in enumerate(options, 1):
