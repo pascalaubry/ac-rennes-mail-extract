@@ -15,14 +15,14 @@ The script:
    archive is never on disk at once (``tmp/<base>`` is removed at the end);
 3. every mbox member (folder files *and* the non-empty ``<Name>.msg`` files) is
    parsed message by message, reading each one's ``Date:`` and ``Subject:``;
-4. writes each message as an ``.eml`` file into
-   ``output/<base>/<year>/<mail folder hierarchy>/<YYYYMMDD-HHMMSS>_<subject>.eml``
-   -- mailbox name, then message year, then the archive's own folder tree --
-   and appends a row both to the global ``output/<base>/<base>.xlsx`` and to a
-   per-year ``output/<base>/<base>-<year>.xlsx`` (same columns);
-5. finally packs each ``output/<base>/<year>/`` tree into
-   ``output/<base>/<base>-<year>.zip`` and removes the original directory (the
-   ``.xlsx`` files are kept as-is).
+4. writes each message as an ``.eml`` entry straight into the zip of its year,
+   ``output/<base>/<base>-<year>.zip``, at
+   ``<year>/<mail folder hierarchy>/<YYYYMMDD-HHMMSS>_<subject>.eml`` (the
+   ``.eml`` files never exist on disk), and appends a row both to the global
+   ``output/<base>/<base>.xlsx`` and to a per-year
+   ``output/<base>/<base>-<year>.xlsx`` (same columns);
+5. records the anomalies met and a final summary in ``output/<base>/<base>.log``
+   (the summary is also shown on the console).
 
 Python 3.13. Third-party dependencies: ``packaging``, ``XlsxWriter``.
 """
@@ -44,6 +44,7 @@ import time
 import traceback
 import zipfile
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from email.header import decode_header
 from email.message import Message
 from email.parser import BytesHeaderParser
@@ -55,7 +56,7 @@ from typing import Literal
 import xlsxwriter
 from packaging.version import Version
 
-from progress_bar import CountingStream, ProgressBar
+from progress_bar import CountingStream, ProgressBar, format_duration, human_bytes
 
 if getattr(sys, 'frozen', False):
     # PyInstaller one-file build: work next to the .exe, not the temporary
@@ -128,9 +129,9 @@ def choose_base(archives_dir: Path) -> str:
         print("Choix non valide (Ctrl-C pour quitter).")
 
 
-def choose_year_scope(current_year: int) -> tuple[int | None, int | None]:
-    """Ask the user which message years to process; return an inclusive
-    ``(min_year, max_year)`` bound (``None`` = unbounded on that side).
+def choose_year_scope(current_year: int) -> tuple[str, int | None, int | None]:
+    """Ask the user which message years to process; return the chosen label
+    and an inclusive ``(min_year, max_year)`` bound (``None`` = unbounded on that side).
     Messages with no usable date are always processed, whatever is returned
     here -- see ``in_year_scope``."""
     previous_year = current_year - 1
@@ -139,18 +140,18 @@ def choose_year_scope(current_year: int) -> tuple[int | None, int | None]:
         (f"Toutes les années passées (jusqu'à {previous_year})", None, previous_year),
         (f"L'année {previous_year} seulement", previous_year, previous_year),
     ]
-    print("Quelles années faut-il traîter ?")
+    print("Quelles années faut-il traiter ?")
     for i, (label, _, _) in enumerate(options, 1):
         print(f"  {i}. {label}")
     while True:
         try:
-            reply = input(f"choisissez une option [1-{len(options)}]: ").strip()
+            reply = input(f"Choisir une option [1-{len(options)}] : ").strip()
         except EOFError:
             raise SystemExit("Aucun choix effectué.")
         if reply.isdigit() and 1 <= int(reply) <= len(options):
             label, min_year, max_year = options[int(reply) - 1]
-            print(f"years in scope: {label}")
-            return min_year, max_year
+            print(f"Années traitées : {label}")
+            return label, min_year, max_year
         print("Choix non valide (Ctrl-C pour quitter).")
 
 
@@ -264,8 +265,23 @@ def _addresses(headers: Message, name: str) -> str:
     return ",".join(seen)
 
 
-def message_meta(raw: bytes) -> tuple[dt.datetime | None, str, str, str, str, str]:
-    """Return (datetime_or_None, subject, from, to, cc, bcc) for a raw message."""
+_ATTACHMENT_RE = re.compile(rb"^Content-Disposition:[ \t]*attachment", re.IGNORECASE | re.MULTILINE)
+
+
+@dataclass(frozen=True, slots=True)
+class MessageMeta:
+    when: dt.datetime | None
+    subject: str
+    from_addr: str
+    to_addrs: str
+    cc_addrs: str
+    bcc_addrs: str
+    message_id: str
+    attachments: int  # parts declared "Content-Disposition: attachment"
+
+
+def message_meta(raw: bytes) -> MessageMeta:
+    """Read the metadata used for the file name and the index of a raw message."""
     headers = BytesHeaderParser(policy=compat32).parsebytes(raw)
 
     when: dt.datetime | None = None
@@ -278,13 +294,17 @@ def message_meta(raw: bytes) -> tuple[dt.datetime | None, str, str, str, str, st
     if when is None:
         when = _envelope_datetime(raw)
 
-    return (
-        when,
-        _decode_subject(headers.get("Subject")),
-        _addresses(headers, "From"),
-        _addresses(headers, "To"),
-        _addresses(headers, "Cc"),
-        _addresses(headers, "Bcc"),
+    message_id = re.sub(r"\s+", "", str(headers.get("Message-ID") or ""))
+
+    return MessageMeta(
+        when=when,
+        subject=_decode_subject(headers.get("Subject")),
+        from_addr=_addresses(headers, "From"),
+        to_addrs=_addresses(headers, "To"),
+        cc_addrs=_addresses(headers, "Cc"),
+        bcc_addrs=_addresses(headers, "Bcc"),
+        message_id=message_id,
+        attachments=len(_ATTACHMENT_RE.findall(raw)),
     )
 
 
@@ -299,13 +319,77 @@ def sanitize(subject: str, maxlen: int = 120) -> str:
     return s or "no-subject"
 
 
-def unique_path(directory: Path, stem: str, suffix: str) -> Path:
-    candidate = directory / f"{stem}{suffix}"
-    n = 1
-    while candidate.exists():
-        candidate = directory / f"{stem}_{n}{suffix}"
-        n += 1
-    return candidate
+# Windows refuses these as file or folder names, whatever the extension.
+_WIN_RESERVED = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10)),
+})
+# Longest path kept inside a zip (``<year>/<folder>/<file>.eml``): leaves about
+# 80 characters for the folder the user unzips into, under Windows' 260 limit.
+MAX_ARCNAME = 180
+# Excel refuses longer strings in a cell.
+_XLSX_MAX_STR = 32767
+
+
+def safe_component(name: str) -> str:
+    """Make one path component valid on Windows: no forbidden characters, no
+    trailing dot or space (Windows silently drops them), no reserved name."""
+    name = _UNSAFE.sub("_", name).rstrip(". ") or "_"
+    if name.split(".", 1)[0].upper() in _WIN_RESERVED:
+        name = "_" + name
+    return name
+
+
+def zip_date_time(when: dt.datetime | None) -> tuple[int, int, int, int, int, int]:
+    """The date stored for a zip entry: the message's own date (as written in
+    the message, like the file name), the extraction time when it is unknown.
+    The zip format only covers 1980-2107."""
+    t = when or dt.datetime.now().astimezone()
+    if t.year < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    if t.year > 2107:
+        return (2107, 12, 31, 23, 59, 58)
+    return (t.year, t.month, t.day, t.hour, t.minute, t.second)
+
+
+class YearArchive:
+    """The ``<base>-<year>.zip`` of one year, filled message by message: each
+    ``.eml`` goes straight into the zip and never exists as a file on disk."""
+
+    def __init__(self, path: Path, year: str) -> None:
+        self.path = path
+        self.year = year
+        self.count = 0
+        self.shortened = 0  # names shortened to stay under MAX_ARCNAME
+        self._zf = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
+        self._names: set[str] = set()  # lower-cased: Windows ignores case
+
+    def add(self, folder: str, stamp: str, subject: str, data: bytes,
+            when: dt.datetime | None) -> str:
+        """Store a message; return its path inside the zip."""
+        prefix = f"{self.year}/" if folder == "." else f"{self.year}/{folder}/"
+        # room left for the subject: "<stamp>_<subject>[_NNN].eml"
+        room = MAX_ARCNAME - len(prefix) - len(stamp) - len("_") - len("_NNN.eml")
+        full = sanitize(subject)
+        name = sanitize(subject, max(20, min(120, room)))
+        if name != full:
+            self.shortened += 1
+        stem = f"{prefix}{stamp}_{name}"
+        arcname = f"{stem}.eml"
+        n = 1
+        while arcname.lower() in self._names:
+            arcname = f"{stem}_{n}.eml"
+            n += 1
+        self._names.add(arcname.lower())
+        info = zipfile.ZipInfo(arcname, date_time=zip_date_time(when))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o644 << 16
+        self._zf.writestr(info, data)
+        self.count += 1
+        return arcname
+
+    def close(self) -> None:
+        self._zf.close()
 
 
 class _XlsxTable:
@@ -315,30 +399,55 @@ class _XlsxTable:
     spooled straight to the workbook), matching this tool's streaming approach.
     Rows must therefore be appended in order, and ``close()`` must be called to
     finalise the file -- callers register it with the ``ExitStack``.
+
+    ``columns`` gives, for each column, its header, its width and its kind:
+    ``"text"``, ``"int"`` or ``"date"`` (a ``datetime`` or ``None``).
     """
 
-    def __init__(self, path: Path, header: list[str]) -> None:
+    def __init__(self, path: Path, columns: list[tuple[str, int, str]]) -> None:
         self._wb = xlsxwriter.Workbook(str(path), {"constant_memory": True})
         self._ws = self._wb.add_worksheet()
+        self._kinds = [kind for _, _, kind in columns]
+        self._date = self._wb.add_format({"num_format": "yyyy-mm-dd hh:mm:ss"})
+        for col, (_, width, _) in enumerate(columns):
+            self._ws.set_column(col, col, width)
         self._ws.freeze_panes(1, 0)
-        self._ws.write_row(0, 0, header, self._wb.add_format({"bold": True}))
+        self._ws.write_row(0, 0, [h for h, _, _ in columns],
+                           self._wb.add_format({"bold": True}))
         self._row = 1
 
-    def append(self, values: list[str]) -> None:
-        self._ws.write_row(self._row, 0, values)
+    def append(self, values: list[object]) -> None:
+        for col, (value, kind) in enumerate(zip(values, self._kinds, strict=True)):
+            if value is None or value == "":
+                continue
+            if kind == "date":
+                assert isinstance(value, dt.datetime)
+                self._ws.write_datetime(self._row, col, value, self._date)
+            elif kind == "int":
+                self._ws.write_number(self._row, col, value)
+            else:
+                self._ws.write_string(self._row, col, str(value)[:_XLSX_MAX_STR])
         self._row += 1
 
     def close(self) -> None:
+        # filter buttons on the header, over every row written
+        self._ws.autofilter(0, 0, max(self._row - 1, 1), len(self._kinds) - 1)
         self._wb.close()
 
 
 def logical_folder(member_name: str) -> Path:
     """Map an archive member path to the mail folder it belongs to: drop the
     ``store*/part*/<box>.export/`` wrapper and the ``.msg`` suffix that marks a
-    parent folder's own messages.
+    parent folder's own messages; make each folder name valid on Windows.
     ``.../paubry.export/INBOX`` -> ``INBOX``,
     ``.../paubry.export/JRES.msg`` -> ``JRES``,
     ``.../paubry.export/JRES/Conf-NG`` -> ``JRES/Conf-NG``."""
+    parts = [safe_component(p) for p in raw_folder_parts(member_name)]
+    return Path(*parts) if parts else Path(".")
+
+
+def raw_folder_parts(member_name: str) -> list[str]:
+    """The mail folder names of an archive member, as found in the archive."""
     parts = [p for p in member_name.split("/") if p not in ("", ".")]
     for i, p in enumerate(parts):
         if p.endswith(".export"):
@@ -348,8 +457,7 @@ def logical_folder(member_name: str) -> Path:
         parts = parts[1:]  # no .export wrapper: drop the top-level base dir
     if parts and parts[-1].endswith(".msg"):
         parts[-1] = parts[-1][:-4]
-    parts = [_UNSAFE.sub("_", p) for p in parts]
-    return Path(*parts) if parts else Path(".")
+    return parts
 
 
 def is_mbox_file(path: Path) -> bool:
@@ -416,26 +524,65 @@ def rmtree_interactive(path: Path) -> None:
                 raise SystemExit(f"Le fichier {locked} est toujours verrouillé.")
 
 
-def zip_year_dirs(base_dir: Path, base: str) -> None:
-    """Pack each ``<year>/`` subtree of ``base_dir`` into a sibling
-    ``<base>-<year>.zip`` (paths inside the zip keep the ``<year>/`` prefix),
-    then remove the original directory. The ``.xlsx`` files are left untouched."""
-    for ydir in sorted(p for p in base_dir.iterdir() if p.is_dir()):
-        zpath = base_dir / f"{base}-{ydir.name}.zip"
-        files = sorted(f for f in ydir.rglob("*") if f.is_file())
-        print(f"Compression {ydir.name}/ ({len(files)} fichier(s)) -> {zpath.name}")
-        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
-            for f in files:
-                zf.write(f, f.relative_to(base_dir).as_posix())
-        robust_rmtree(ydir)
-
-
 # --------------------------------------------------------------------------- #
 # driver
 # --------------------------------------------------------------------------- #
+INDEX_COLUMNS: list[tuple[str, int, str]] = [
+    # (header, width, kind) -- see _XlsxTable
+    ("year", 8, "text"),
+    ("folder", 30, "text"),
+    ("date", 19, "date"),
+    ("subject", 60, "text"),
+    ("from", 30, "text"),
+    ("to", 30, "text"),
+    ("cc", 20, "text"),
+    ("bcc", 12, "text"),
+    ("size", 10, "int"),
+    ("attachments", 12, "int"),
+    ("message_id", 30, "text"),
+    ("duplicate_of", 30, "text"),
+    ("zip", 22, "text"),
+    ("output_file", 60, "text"),
+]
+
+
+def thousands(n: int) -> str:
+    return f"{n:,}".replace(",", " ")
+
+
+class Report:
+    """The run's journal ``<base>.log``: a header, every anomaly met while
+    processing, then the final summary (which is also shown on the console)."""
+
+    def __init__(self, path: Path, bar: ProgressBar) -> None:
+        self.path = path
+        self._bar = bar
+        self._fh = path.open("w", encoding="utf-8", newline="\r\n")
+        self.anomalies = 0
+
+    def write(self, text: str = "") -> None:
+        """Journal only."""
+        self._fh.write(text + "\n")
+        self._fh.flush()
+
+    def show(self, text: str = "") -> None:
+        """Journal and console (without breaking the progress bar)."""
+        self.write(text)
+        self._bar.log(text)
+
+    def anomaly(self, text: str) -> None:
+        self.anomalies += 1
+        self.write(f"  {text}")
+
+    def close(self) -> None:
+        self._fh.close()
+
+
 def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
             limit: int | None,
-            min_year: int | None = None, max_year: int | None = None) -> int:
+            min_year: int | None = None, max_year: int | None = None,
+            scope_label: str = "") -> int:
+    started = time.monotonic()
     archive = find_archive(base, archives_dir)
     print(f"Archive : {archive}")
 
@@ -450,26 +597,36 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         print(f"Nettoyage des sorties précédentes : {base_dir}")
         rmtree_interactive(base_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
-    index_path = base_dir / f"{base}.xlsx"
-    made_dirs: set[Path] = set()
 
     mode: Literal["r|", "r|gz"] = "r|" if archive.suffix == ".tar" else "r|gz"
     bar = ProgressBar(archive.stat().st_size)  # measured against compressed size
+    report = Report(base_dir / f"{base}.log", bar)
+    report.write(f"{APP_NAME} {APP_VERSION}")
+    report.write(f"Début : {dt.datetime.now().astimezone():%Y-%m-%d %H:%M:%S}")
+    report.write(f"Archive : {archive} ({human_bytes(archive.stat().st_size)})")
+    report.write(f"Années traitées : {scope_label or 'toutes'}")
+    if limit is not None:
+        report.write(f"Limite : {thousands(limit)} messages")
+    report.write()
+    report.write("Anomalies :")
+
     total = 0
     no_date = 0
     skipped_scope = 0
+    duplicates = 0
     hit_limit = False
+    first_seen: dict[str, str] = {}  # Message-ID -> "<zip>/<path in zip>"
+    renamed_folders: set[str] = set()
 
-    columns = ["year", "folder", "date", "subject",
-               "from", "to", "cc", "bcc", "output_file"]
-    # the global <base>.xlsx, plus one <base>-<year>.xlsx per year written
-    # alongside the <base>-<year>.zip files (created lazily, same columns,
-    # finalised by the ExitStack)
+    # the global <base>.xlsx, plus one <base>-<year>.xlsx and one
+    # <base>-<year>.zip per year (created lazily, finalised by the ExitStack)
     tables: dict[str, _XlsxTable] = {}
+    zips: dict[str, YearArchive] = {}
 
-    with contextlib.ExitStack() as sheets:
-        index = _XlsxTable(index_path, columns)
-        sheets.callback(index.close)
+    with contextlib.ExitStack() as outputs:
+        outputs.callback(report.close)  # also on error; the summary reopens it
+        index = _XlsxTable(base_dir / f"{base}.xlsx", INDEX_COLUMNS)
+        outputs.callback(index.close)
 
         with archive.open("rb") as raw:
             stream = CountingStream(raw, bar)
@@ -483,69 +640,107 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                     tar.extract(member, extract_root, filter="data")
                     fpath = extract_root / member.name
 
-                    if is_mbox_file(fpath):
-                        folder = logical_folder(member.name)
-                        folder_posix = folder.as_posix()
-                        bar.update(label=folder_posix)
-                        messages = iter_mbox_messages(fpath)
-                        for count, msg in enumerate(messages):
-                            when, subject, from_addr, to_addrs, cc_addrs, bcc_addrs = \
-                                message_meta(msg)
-                            if when is None:
-                                no_date += 1
-                                year, iso = "unknown", ""
-                                stamp = f"unknown-{total:06d}"
+                    if not is_mbox_file(fpath):
+                        if member.size > 0:
+                            report.anomaly(f"Fichier ignoré (pas au format mbox) : {member.name}")
+                        fpath.unlink()
+                        continue
+
+                    folder = logical_folder(member.name)
+                    folder_posix = folder.as_posix()
+                    original = "/".join(raw_folder_parts(member.name)) or "."
+                    if original != folder_posix and folder_posix not in renamed_folders:
+                        renamed_folders.add(folder_posix)
+                        report.anomaly(f"Dossier renommé pour Windows : {original} -> {folder_posix}")
+                    bar.update(label=folder_posix)
+                    messages = iter_mbox_messages(fpath)
+                    for msg in messages:
+                        meta = message_meta(msg)
+                        when = meta.when
+                        if when is None:
+                            year, stamp = "unknown", f"unknown-{total:06d}"
+                        else:
+                            year, stamp = f"{when.year:04d}", when.strftime("%Y%m%d-%H%M%S")
+
+                        if not in_year_scope(year, min_year, max_year):
+                            skipped_scope += 1
+                            continue
+
+                        if when is None:
+                            no_date += 1
+                            report.anomaly(f"Message sans date : {folder_posix} | {meta.subject}")
+                        if "\ufffd" in meta.subject:
+                            report.anomaly(f"Sujet mal décodé : {folder_posix} | {meta.subject}")
+
+                        yzip = zips.get(year)
+                        if yzip is None:
+                            yzip = YearArchive(base_dir / f"{base}-{year}.zip", year)
+                            zips[year] = yzip
+                            outputs.callback(yzip.close)
+                            table = _XlsxTable(base_dir / f"{base}-{year}.xlsx", INDEX_COLUMNS)
+                            tables[year] = table
+                            outputs.callback(table.close)
+                        arcname = yzip.add(folder_posix, stamp, meta.subject, msg, when)
+                        location = f"{yzip.path.name}/{arcname}"
+
+                        duplicate_of = ""
+                        if meta.message_id:
+                            duplicate_of = first_seen.setdefault(meta.message_id, location)
+                            if duplicate_of == location:
+                                duplicate_of = ""
                             else:
-                                year = f"{when.year:04d}"
-                                stamp = when.strftime("%Y%m%d-%H%M%S")
-                                iso = when.isoformat()
+                                duplicates += 1
 
-                            if not in_year_scope(year, min_year, max_year):
-                                skipped_scope += 1
-                                continue
-
-                            dest_dir = base_dir / year / folder
-                            if dest_dir not in made_dirs:
-                                dest_dir.mkdir(parents=True, exist_ok=True)
-                                made_dirs.add(dest_dir)
-                            out_path = unique_path(
-                                dest_dir, f"{stamp}_{sanitize(subject)}", ".eml"
-                            )
-                            out_path.write_bytes(msg)
-                            row = [year, folder_posix, iso, subject,
-                                   from_addr, to_addrs, cc_addrs, bcc_addrs,
-                                   out_path.relative_to(base_dir).as_posix()]
-                            index.append(row)
-                            table = tables.get(year)
-                            if table is None:
-                                table = _XlsxTable(
-                                    base_dir / f"{base}-{year}.xlsx", columns
-                                )
-                                tables[year] = table
-                                sheets.callback(table.close)
-                            table.append(row)
-                            total += 1
-                            bar.update(msgs_add=1)
-                            if limit is not None and total >= limit:
-                                hit_limit = True
-                                break
-                        messages.close()  # release the handle (no-op if exhausted)
-                        if hit_limit:
-                            print(f"Limite atteinte : {total} messages.")
+                        row: list[object] = [
+                            year, folder_posix,
+                            None if when is None else when.replace(tzinfo=None),
+                            meta.subject, meta.from_addr, meta.to_addrs,
+                            meta.cc_addrs, meta.bcc_addrs, len(msg), meta.attachments,
+                            meta.message_id, duplicate_of, yzip.path.name, arcname,
+                        ]
+                        index.append(row)
+                        tables[year].append(row)
+                        total += 1
+                        bar.update(msgs_add=1)
+                        if limit is not None and total >= limit:
+                            hit_limit = True
+                            break
+                    messages.close()  # release the handle (no-op if exhausted)
+                    if hit_limit:
+                        report.show(f"Limite atteinte : {thousands(total)} messages.")
                     fpath.unlink()  # processed -> drop it before the next member
 
-    bar.close()
+        bar.close()
+        if not report.anomalies:
+            report.write("  aucune")
+    # leaving the ExitStack closed the zips and the workbooks: sizes are final
+
     try:
         robust_rmtree(extract_root)
-        print(f"Suppression des fichiers intermédiaires : {extract_root}")
     except OSError as exc:
-        print(f"Attention : impossible de supprimer {extract_root}: {exc}")
+        print(f"Attention : impossible de supprimer {extract_root} : {exc}")
 
-    zip_year_dirs(base_dir, base)
+    shortened = sum(z.shortened for z in zips.values())
+    with report.path.open("a", encoding="utf-8", newline="\r\n") as log:
+        def show(text: str = "") -> None:
+            print(text)
+            log.write(text + "\n")
 
-    print(f"\nTerminé: {total} message(s) -> {base_dir} "
-          f"({no_date} sans date, "
-          f"{skipped_scope} ignorés car année non traitée)")
+        show()
+        show(f"Terminé en {format_duration(time.monotonic() - started)} : "
+             f"{thousands(total)} message(s) -> {base_dir}")
+        if zips:
+            show(f"  {'Année':<8}{'Messages':>10}  {'Zip':>10}")
+            for year in sorted(zips):
+                z = zips[year]
+                show(f"  {year:<8}{thousands(z.count):>10}  "
+                     f"{human_bytes(z.path.stat().st_size):>10}")
+        show(f"  Sans date : {thousands(no_date)}")
+        show(f"  Ignorés (année non traitée) : {thousands(skipped_scope)}")
+        show(f"  Doublons (même Message-ID) : {thousands(duplicates)}")
+        show(f"  Noms de fichiers raccourcis : {thousands(shortened)}")
+        show(f"  Anomalies : {thousands(report.anomalies)}")
+        show(f"Journal : {report.path}")
     return 0
 
 
@@ -559,13 +754,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     default_archives_dir: Path = ROOT / "archives"
     p.add_argument("--archives-dir", type=Path, default=ROOT / "archives",
-                   help=f"le répertoire où trouver les archives (par défault : {default_archives_dir})")
+                   help=f"le répertoire où trouver les archives (par défaut : {default_archives_dir})")
     default_tmp_dir: Path = ROOT / "tmp"
     p.add_argument("--tmp-dir", type=Path, default=default_tmp_dir,
                    help=f"le répertoire temporaire d'extraction (par défaut : {default_tmp_dir})")
     default_output_dir: Path = ROOT / "output"
     p.add_argument("--output-dir", type=Path, default=default_output_dir,
-                   help=f"le répertoire de sortie (par défault : {default_output_dir})")
+                   help=f"le répertoire de sortie (par défaut : {default_output_dir})")
     p.add_argument("--limit", type=int, default=None,
                    help="le nombre maximum de messages à traiter (pour test, 0 = pas de limite)")
     return p
@@ -580,10 +775,10 @@ def main(argv: list[str] | None = None) -> int:
     limit = args.limit or None  # 0 (or omitted) means "no limit"
     try:
         base = choose_base(args.archives_dir)
-        min_year, max_year = choose_year_scope(dt.datetime.now().year)
+        scope_label, min_year, max_year = choose_year_scope(dt.datetime.now().year)
         return process(
             base, args.archives_dir, args.tmp_dir, args.output_dir, limit,
-            min_year, max_year,
+            min_year, max_year, scope_label,
         )
     except (FileNotFoundError, tarfile.TarError) as exc:
         print(f"Erreur : {exc}", file=sys.stderr)

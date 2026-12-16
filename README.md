@@ -41,6 +41,12 @@ Les messages sans date exploitable sont toujours traités, quel que soit ce choi
 
 Une barre de progression s'affiche (pourcentage calculé sur la taille
 compressée, estimation du temps restant, nombre de messages traités).
+Les messages sont écrits directement dans les archives ZIP annuelles : aucun
+fichier `.eml` n'est posé sur le disque pendant le traitement.
+
+En fin de traitement, un bilan s'affiche : durée, nombre de messages et taille
+du ZIP par année, messages sans date, messages ignorés, doublons, noms de
+fichiers raccourcis et nombre d'anomalies.
 `Ctrl-C` interrompt proprement le traitement.
 
 > Relancer le traitement **efface** d'abord `tmp/<compte>/` et `output/<compte>/`
@@ -69,6 +75,7 @@ Le résultat du programme se présente sous cette hiérarchie de dossier et fich
 ```
 output/
 └── <compte>/
+    ├── <compte>.log           ← journal : anomalies et bilan du traitement
     ├── <compte>.xlsx          ← index global (tous les messages)
     ├── <compte>-2018.xlsx     ← index de l'année 2018 uniquement
     ├── <compte>-2018.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
@@ -81,11 +88,28 @@ output/
 Les fichiers des archives par année sont organisés de la manière suivante :
 - `<année>/<hiérarchie du dossier de messagerie>/<AAAAMMJJ-HHMMSS>_<sujet>.eml`.
 
-En cas de conflit de nom (même sujet et même date), les fichiers sont suffixées `_1`, `_2`, …
+En cas de conflit de nom (même sujet et même date, sans tenir compte des
+majuscules), les fichiers sont suffixés `_1`, `_2`, …
+
+Les fichiers portent la date du message (ou la date du traitement si elle est
+inconnue, et le 1er janvier 1980 pour les messages plus anciens, limite du
+format ZIP).
+
+Pour rester utilisables sous Windows :
+- les noms de dossiers réservés (`CON`, `NUL`, `AUX`, `COM1`…) sont préfixés
+  par `_`, et les points ou espaces en fin de nom sont retirés ;
+- le sujet est raccourci si besoin pour que le chemin dans le ZIP ne dépasse
+  pas 180 caractères (il reste ainsi environ 80 caractères pour le dossier
+  de décompression).
+
+Le journal `<compte>.log` (texte UTF-8) indique la version du programme,
+l'archive, les années traitées, puis les anomalies rencontrées (messages sans
+date, dossiers renommés pour Windows, fichiers de l'archive qui ne sont pas
+au format mbox) et le bilan final.
 
 Le classeur global `output\<compte>\<compte>.xlsx` et les classeurs annuels
 `output\<compte>\<compte>-<année>.xlsx` (une feuille, ligne d'en-tête figée)
-s'ouvrent directement dans Excel et contiennent une ligne par message. Les
+s'ouvrent directement dans Excel (ligne d'en-tête avec filtres) et contiennent une ligne par message. Les
 classeurs annuels ont exactement les mêmes colonnes que l'index global, filtrées
 sur l'année.
 
@@ -93,11 +117,16 @@ sur l'année.
 |---------------------|-------------------------------------------------------------------|
 | `year`              | Année du message (`AAAA`) ou `unknown`.                           |
 | `folder`            | Hiérarchie du dossier de messagerie (ex. `Support/Applications`). |
-| `date`              | Date du message au format ISO 8601 (vide si inconnue).            |
+| `date`              | Date du message (date Excel, heure du message ; vide si inconnue). |
 | `subject`           | Sujet du message.                                                 |
 | `from`              | Adresse de l'expéditeur.                                          |
 | `to` / `cc` / `bcc` | Adresses des destinataires, séparées par des virgules.            |
-| `output_file`       | Chemin du `.eml`, relatif à `output/<compte>/`.                   |
+| `size`              | Taille du message en octets.                                      |
+| `attachments`       | Nombre de pièces jointes déclarées.                               |
+| `message_id`        | Identifiant unique du message (`Message-ID`).                     |
+| `duplicate_of`      | Pour un doublon, `<zip>/<chemin>` de la première occurrence.      |
+| `zip`               | Nom de l'archive ZIP contenant le message.                        |
+| `output_file`       | Chemin du `.eml` dans l'archive ZIP.                              |
 
 ### Format d'entrée attendu pour les archives
 
@@ -137,10 +166,10 @@ pip install -e .
 
 ```
 pip install -e ".[build_exe]"
-python scripts\build_exe.py
+python src\build_exe.py
 ```
 
-`scripts/build_exe.py` appelle PyInstaller (mode un seul fichier, console).
+`src/build_exe.py` appelle PyInstaller (mode un seul fichier, console).
 
 ### Publier une nouvelle version en ligne
 
