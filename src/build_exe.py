@@ -3,14 +3,15 @@
 Usage::
 
     pip install -e ".[build_exe]"      # once, to get PyInstaller
-    python scripts/build_exe.py        # -> dist/mail-extract(.exe)
+    python src/build_exe.py            # -> dist/ac-rennes-mail-extract-<version>.exe
 
 Any extra arguments are forwarded to PyInstaller, e.g.::
 
-    python scripts/build_exe.py --clean --log-level DEBUG
+    python src/build_exe.py --clean --log-level DEBUG
 
-The one-file executable bundles ``src/main.py`` and ``src/progress_bar.py``
-(standard library only, no other dependencies). At runtime it reads
+The one-file executable bundles ``src/main.py``, ``src/progress_bar.py`` and
+their dependencies (``packaging``, ``XlsxWriter``, ``fpdf2`` with ``Pillow``
+and ``fontTools``). At runtime it reads
 ``./archives`` and writes ``./tmp`` / ``./output`` relative to the directory
 that holds the executable (see the ``sys.frozen`` branch in ``main.py``).
 """

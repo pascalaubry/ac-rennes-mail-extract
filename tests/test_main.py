@@ -185,9 +185,10 @@ def test_verify_zips_detects_corruption(tmp_path: Path) -> None:
 
 def test_single_run_refuses_a_second_run(tmp_path: Path) -> None:
     lock = tmp_path / "paubry.lock"
-    with (main.single_run(lock, "paubry"), pytest.raises(main.AlreadyRunning),
-          main.single_run(lock, "paubry")):
-        pass
+    with main.single_run(lock, "paubry"):
+        with pytest.raises(main.AlreadyRunning), main.single_run(lock, "paubry"):
+            pass
+        assert lock.exists()  # the refused run leaves the lock file alone
     with main.single_run(lock, "paubry"):  # released: usable again
         pass
     assert not lock.exists()
@@ -287,3 +288,14 @@ def test_process_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert not (base / "paubry.sha256").exists()
     with zipfile.ZipFile(base / "paubry-2019.zip") as zf:  # closed properly: readable
         assert zf.namelist() == ["2019/INBOX/20191120-191003_Un.eml"]
+
+
+def test_process_limit(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    main.process("paubry", archives, tmp_path / "tmp", tmp_path / "output", 1)
+    log = (tmp_path / "output" / "paubry" / "paubry.log").read_text(encoding="utf-8")
+    anomalies, summary = log.split("Terminé en")
+    assert "Limite atteinte" not in anomalies  # not an anomaly
+    assert "Limite atteinte : 1 messages (traitement partiel)" in summary

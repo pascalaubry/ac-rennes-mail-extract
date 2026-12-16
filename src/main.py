@@ -189,7 +189,7 @@ def find_archive(base: str, archives_dir: Path) -> Path:
 # --------------------------------------------------------------------------- #
 # mbox parsing
 # --------------------------------------------------------------------------- #
-def iter_mbox_messages(path: Path) -> Generator[bytes, None, None]:
+def iter_mbox_messages(path: Path) -> Generator[bytes]:
     """Yield the raw bytes of each message in an mbox file."""
     lines: list[bytes] = []
     prev_blank = True  # start of file counts as "after a blank line"
@@ -257,7 +257,9 @@ def _envelope_datetime(raw: bytes) -> dt.datetime | None:
     rest = re.sub(r"\s+", " ", m.group("rest")).strip()
     for fmt in ("%a %b %d %H:%M:%S %Y %z", "%a %b %d %H:%M:%S %Y"):
         try:
-            return dt.datetime.strptime(rest, fmt)
+            # naive when the envelope has no UTC offset: the sender's wall time,
+            # as used for the file name
+            return dt.datetime.strptime(rest, fmt)  # noqa: DTZ007
         except ValueError:
             continue
     return None
@@ -360,6 +362,7 @@ def single_run(lock_path: Path, base: str) -> Generator[None]:
     program stops in any way, so a crash never leaves a stale lock behind."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = lock_path.open("a+b")
+    locked = False
     try:
         try:
             if sys.platform == "win32":
@@ -374,11 +377,13 @@ def single_run(lock_path: Path, base: str) -> Generator[None]:
                 f"Un traitement de {base!r} est déjà en cours "
                 f"(verrou {lock_path}). Attendez qu'il se termine."
             ) from None
+        locked = True
         yield
     finally:
         fh.close()  # releases the lock
-    with contextlib.suppress(OSError):
-        lock_path.unlink()
+        if locked:  # never remove the lock file of the run that holds it
+            with contextlib.suppress(OSError):
+                lock_path.unlink()
 
 
 def zip_date_time(when: dt.datetime | None) -> tuple[int, int, int, int, int, int]:
@@ -1050,7 +1055,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                             break
                     messages.close()  # release the handle (no-op if exhausted)
                     if hit_limit:
-                        report.show(f"Limite atteinte : {thousands(total)} messages.")
+                        bar.log(f"Limite atteinte : {thousands(total)} messages.")
                     fpath.unlink()  # processed -> drop it before the next member
 
         bar.close()
@@ -1090,6 +1095,8 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         show(f"  Ignorés (année non traitée) : {thousands(skipped_scope)}")
         show(f"  Doublons (même Message-ID) : {thousands(duplicates)}")
         show(f"  Noms de fichiers raccourcis : {thousands(shortened)}")
+        if hit_limit:
+            show(f"  Limite atteinte : {thousands(total)} messages (traitement partiel)")
         show(f"  Anomalies : {thousands(report.anomalies)}")
         if problems:
             show("  Vérification des ZIP : ÉCHEC")
@@ -1137,7 +1144,7 @@ def main(argv: list[str] | None = None) -> int:
     limit = args.limit or None  # 0 (or omitted) means "no limit"
     try:
         base = choose_base(args.archives_dir)
-        scope_label, min_year, max_year = choose_year_scope(dt.datetime.now().year)
+        scope_label, min_year, max_year = choose_year_scope(dt.datetime.now().astimezone().year)
         with single_run(args.tmp_dir / f"{base}.lock", base):
             return process(
                 base, args.archives_dir, args.tmp_dir, args.output_dir, limit,
