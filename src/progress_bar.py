@@ -104,19 +104,20 @@ class ProgressBar:
 
 
 class CountingStream(io.RawIOBase):
-    """A read-only pass-through over a binary stream that ticks a ProgressBar
-    with the number of bytes read (e.g. wrapping the compressed archive file
-    while tarfile streams through it).
+    """A read-only pass-through over a binary stream that counts the bytes
+    read (``count``) and, if given a ProgressBar, ticks it with them (e.g.
+    wrapping the compressed archive file while tarfile streams through it).
 
     Subclassing ``io.RawIOBase`` makes this a genuine binary file object, so it
     is accepted wherever an ``IO[bytes]`` is expected (``tarfile.open``'s
     ``fileobj``). ``RawIOBase`` implements ``read()`` on top of ``readinto()``.
     """
 
-    def __init__(self, fh: IO[bytes], bar: ProgressBar) -> None:
+    def __init__(self, fh: IO[bytes], bar: ProgressBar | None = None) -> None:
         super().__init__()
         self._fh = fh
         self._bar = bar
+        self.count = 0
 
     def readable(self) -> bool:
         return True
@@ -125,7 +126,9 @@ class CountingStream(io.RawIOBase):
         view = memoryview(buffer).cast("B")
         chunk = self._fh.read(len(view))
         view[: len(chunk)] = chunk
-        self._bar.update(add=len(chunk))
+        self.count += len(chunk)
+        if self._bar is not None:
+            self._bar.update(add=len(chunk))
         return len(chunk)
 
     def close(self) -> None:

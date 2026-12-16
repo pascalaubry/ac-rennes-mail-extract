@@ -996,21 +996,29 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         outputs.callback(index.close)
 
         with archive.open("rb") as raw:
-            stream = CountingStream(raw, bar)
+            # The bar does not follow the bytes read: a member is extracted
+            # in a flash, then its messages take long to process (the last
+            # member, often INBOX, would show 100 % and "ETA 0s" for minutes).
+            # Its share of the compressed archive is spread over its messages.
+            stream = CountingStream(raw)
             with tarfile.open(fileobj=stream, mode=mode) as tar:
                 for member in tar:  # sequential: extract the current one, then advance
                     if hit_limit:
                         break
                     if not member.isfile():
                         continue
+                    start = stream.count
                     # filter="data" (3.12+) blocks absolute paths, traversal, specials.
                     tar.extract(member, extract_root, filter="data")
                     fpath = extract_root / member.name
+                    end = stream.count
+                    read = 0  # bytes of this member's messages processed so far
 
                     if not is_mbox_file(fpath):
                         if member.size > 0:
                             report.anomaly(f"Fichier ignoré (pas au format mbox) : {member.name}")
                         fpath.unlink()
+                        bar.update(done=end)
                         continue
 
                     folder = logical_folder(member.name)
@@ -1022,6 +1030,8 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                     bar.update(label=folder_posix)
                     messages = iter_mbox_messages(fpath)
                     for msg in messages:
+                        read += len(msg)
+                        bar.update(done=start + (end - start) * read // max(member.size, 1))
                         meta = message_meta(msg)
                         when = meta.when
                         if when is None:
@@ -1077,7 +1087,9 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                     if hit_limit:
                         bar.log(f"Limite atteinte : {thousands(total)} messages.")
                     fpath.unlink()  # processed -> drop it before the next member
+                    bar.update(done=end)
 
+        bar.update(done=stream.count)
         bar.close()
         print("Écriture des index (XLSX et PDF)...")
         if not report.anomalies:
