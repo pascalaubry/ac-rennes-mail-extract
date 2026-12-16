@@ -261,3 +261,29 @@ def test_process(tmp_path: Path) -> None:
     for line in (base / "paubry.sha256").read_text(encoding="utf-8").splitlines():
         digest, name = line.split(" *")
         assert hashlib.sha256((base / name).read_bytes()).hexdigest() == digest
+
+
+def test_process_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    real_meta = main.message_meta
+    calls = 0
+
+    def meta_then_ctrl_c(raw: bytes) -> main.MessageMeta:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return real_meta(raw)
+
+    monkeypatch.setattr(main, "message_meta", meta_then_ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        main.process("paubry", archives, tmp_path / "tmp", tmp_path / "output", None)
+
+    base = tmp_path / "output" / "paubry"
+    assert "arrêt demandé (Ctrl-C)" in (base / main.INCOMPLETE_MARKER).read_text(encoding="utf-8")
+    assert "Traitement interrompu" in (base / "paubry.log").read_text(encoding="utf-8")
+    assert not (base / "paubry.sha256").exists()
+    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:  # closed properly: readable
+        assert zf.namelist() == ["2019/INBOX/20191120-191003_Un.eml"]

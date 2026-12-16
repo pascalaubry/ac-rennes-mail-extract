@@ -850,6 +850,32 @@ def write_checksums(directory: Path, sums_path: Path) -> None:
     sums_path.write_text("".join(lines), encoding="utf-8", newline="\n")
 
 
+INCOMPLETE_MARKER = "TRAITEMENT-INCOMPLET.txt"
+
+
+@contextlib.contextmanager
+def interruption_marker(base_dir: Path, log_path: Path) -> Generator[None]:
+    """If the block stops on any exception (Ctrl-C, disk full, crash...),
+    record in the journal, and in a marker file beside the outputs, that the
+    zips and indexes written so far are valid files but do not hold the
+    whole mailbox; then let the exception go on."""
+    try:
+        yield
+    except BaseException as exc:
+        reason = ("arrêt demandé (Ctrl-C)" if isinstance(exc, KeyboardInterrupt)
+                  else f"{exc.__class__.__name__} : {exc}")
+        text = (f"Traitement interrompu le "
+                f"{dt.datetime.now().astimezone():%Y-%m-%d %H:%M:%S} ({reason}).\n"
+                "Les fichiers de ce dossier sont incomplets : relancer le traitement.\n")
+        with contextlib.suppress(OSError):
+            with log_path.open("a", encoding="utf-8", newline="\r\n") as log:
+                log.write("\n" + text)
+            (base_dir / INCOMPLETE_MARKER).write_text(text, encoding="utf-8",
+                                                      newline="\r\n")
+        print(f"\n{text}Voir {base_dir / INCOMPLETE_MARKER}", file=sys.stderr)
+        raise
+
+
 def relative_path(path: Path) -> str:
     """``path`` relative to the program's folder (``ROOT``), for the journal:
     no user name or local folder layout ends up in archived files. A path
@@ -937,7 +963,9 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     tables: dict[str, IndexTables] = {}
     zips: dict[str, YearArchive] = {}
 
-    with contextlib.ExitStack() as outputs:
+    # marks the outputs as partial if the run stops, once the ExitStack has
+    # closed the zips and indexes
+    with interruption_marker(base_dir, report.path), contextlib.ExitStack() as outputs:
         outputs.callback(report.close)  # also on error; the summary reopens it
         index = IndexTables(base_dir, base)
         outputs.callback(index.close)

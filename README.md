@@ -56,6 +56,12 @@ fichiers raccourcis et nombre d'anomalies.
 > Relancer le traitement **efface** d'abord `tmp/<compte>/` et `output/<compte>/`
 > puis recommence de zéro (`<compte>` = nom de l'archive sans extension).
 >
+> Si le traitement est interrompu (`Ctrl-C`, disque plein, erreur…), les
+> fichiers déjà écrits restent lisibles mais sont incomplets : le journal se
+> termine par « Traitement interrompu » et un fichier
+> `output/<compte>/TRAITEMENT-INCOMPLET.txt` le signale. Il suffit de relancer
+> le traitement, qui repart de zéro.
+>
 > Un seul traitement d'une même archive peut tourner à la fois : un second
 > lancement s'arrête avec le message « Un traitement de <compte> est déjà en
 > cours » (verrou `tmp/<compte>.lock`). Si un fichier de `tmp/` ou de `output/`
