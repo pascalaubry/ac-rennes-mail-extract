@@ -1,0 +1,263 @@
+"""Tests of the extraction pipeline (``python -m pytest``)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import io
+import tarfile
+import zipfile
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+import main
+
+
+def message(envelope: str, headers: str, body: str = "Bonjour\n") -> bytes:
+    """A raw mbox message: envelope line, headers, blank line, body."""
+    return f"From a@b.fr {envelope}\n{headers}\n\n{body}\n".encode()
+
+
+# --------------------------------------------------------------------------- #
+# mbox splitting
+# --------------------------------------------------------------------------- #
+def test_iter_mbox_messages_splits_on_envelope_lines(tmp_path: Path) -> None:
+    mbox = tmp_path / "INBOX"
+    mbox.write_bytes(
+        message("Wed Nov 20 19:10:03 2019", "Subject: un")
+        + message("Thu Nov 21 08:00:00 2019", "Subject: deux")
+    )
+    messages = list(main.iter_mbox_messages(mbox))
+    assert len(messages) == 2
+    assert b"Subject: un" in messages[0]
+    assert b"Subject: deux" in messages[1]
+
+
+def test_iter_mbox_messages_keeps_body_lines_starting_with_from(tmp_path: Path) -> None:
+    body = "Bonjour\nFrom Mon Jan 06 08:00:00 2025 is not a separator here\n"
+    mbox = tmp_path / "INBOX"
+    mbox.write_bytes(message("Wed Nov 20 19:10:03 2019", "Subject: un", body))
+    messages = list(main.iter_mbox_messages(mbox))
+    assert len(messages) == 1
+    assert b"is not a separator" in messages[0]
+
+
+# --------------------------------------------------------------------------- #
+# headers
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("=?utf-8?q?R=C3=A9union?=", "Réunion"),
+    ("=?iso-8859-1?q?R=E9union?=", "Réunion"),
+    # announced as Latin-1, really UTF-8: the classic "RÃ©union"
+    ("=?iso-8859-1?q?R=C3=A9union?=", "Réunion"),
+    ("  plusieurs   espaces  ", "plusieurs espaces"),
+    (None, ""),
+])
+def test_decode_subject(raw: str | None, expected: str) -> None:
+    assert main._decode_subject(raw) == expected
+
+
+def test_message_meta_reads_headers() -> None:
+    raw = message(
+        "Wed Nov 20 19:10:03 2019",
+        "From: A <a@b.fr>\nTo: c@d.fr, e@f.fr, c@d.fr\nCc: g@h.fr\n"
+        "Date: Wed, 20 Nov 2019 19:10:03 +0100\nSubject: Test\n"
+        "Message-ID: <1@x>\nContent-Type: multipart/mixed; boundary=b",
+        "--b\nContent-Disposition: attachment; filename=a.pdf\n\nzz\n"
+        "--b\ncontent-disposition: ATTACHMENT\n\nyy\n--b--\n",
+    )
+    meta = main.message_meta(raw)
+    assert meta.when == dt.datetime(2019, 11, 20, 19, 10, 3,
+                                    tzinfo=dt.timezone(dt.timedelta(hours=1)))
+    assert meta.subject == "Test"
+    assert meta.from_addr == "a@b.fr"
+    assert meta.to_addrs == "c@d.fr,e@f.fr"  # de-duplicated
+    assert meta.cc_addrs == "g@h.fr"
+    assert meta.message_id == "<1@x>"
+    assert meta.attachments == 2
+
+
+def test_message_meta_falls_back_to_envelope_date() -> None:
+    meta = main.message_meta(message("Wed Nov 20 19:10:03 2019", "Date: n'importe quoi"))
+    assert meta.when == dt.datetime(2019, 11, 20, 19, 10, 3)  # noqa: DTZ001 (naive)
+
+
+def test_message_meta_without_any_date() -> None:
+    meta = main.message_meta(message("Mon Feb 30 10:00:00 2019", "Subject: x"))
+    assert meta.when is None
+
+
+# --------------------------------------------------------------------------- #
+# year scope, names and paths
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(("year", "min_year", "max_year", "expected"), [
+    ("2019", None, None, True),
+    ("2019", 2020, None, False),
+    ("2021", None, 2020, False),
+    ("2020", 2020, 2020, True),
+    ("unknown", 2020, 2020, True),  # always processed
+])
+def test_in_year_scope(year: str, min_year: int | None, max_year: int | None,
+                       expected: bool) -> None:
+    assert main.in_year_scope(year, min_year, max_year) is expected
+
+
+@pytest.mark.parametrize(("member", "expected"), [
+    ("store14/part144/paubry.export/INBOX", "INBOX"),
+    ("store14/part144/paubry.export/JRES.msg", "JRES"),
+    ("store14/part144/paubry.export/JRES/Conf-NG", "JRES/Conf-NG"),
+    ("store14/part144/paubry.export/CON", "_CON"),
+    ("store14/part144/paubry.export/A: b. ", "A_ b"),
+    ("paubry/INBOX", "INBOX"),  # no .export wrapper
+])
+def test_logical_folder(member: str, expected: str) -> None:
+    assert main.logical_folder(member).as_posix() == expected
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("nul", "_nul"),
+    ("aux.txt", "_aux.txt"),
+    ("COM1", "_COM1"),
+    ("Console", "Console"),
+    ("...", "_"),
+    ('a<b>c:"d', "a_b_c__d"),
+])
+def test_safe_component(name: str, expected: str) -> None:
+    assert main.safe_component(name) == expected
+
+
+def test_sanitize() -> None:
+    assert main.sanitize("Re: a/b?") == "Re_ a_b_"
+    assert main.sanitize("   ") == "no-subject"
+    assert main.sanitize("x" * 200) == "x" * 120
+    assert main.sanitize("fin. ") == "fin"
+
+
+# naive datetimes on purpose: a message's own wall time
+@pytest.mark.parametrize(("when", "expected"), [
+    (dt.datetime(2019, 11, 20, 19, 10, 3), (2019, 11, 20, 19, 10, 3)),  # noqa: DTZ001
+    (dt.datetime(1975, 1, 6, 8, 0, 0), (1980, 1, 1, 0, 0, 0)),  # noqa: DTZ001
+    (dt.datetime(2200, 1, 1), (2107, 12, 31, 23, 59, 58)),  # noqa: DTZ001
+])
+def test_zip_date_time(when: dt.datetime, expected: tuple[int, ...]) -> None:
+    assert main.zip_date_time(when) == expected
+
+
+def test_relative_path(tmp_path: Path) -> None:
+    assert main.relative_path(main.ROOT / "output" / "paubry") == "output/paubry"
+    assert main.relative_path(tmp_path / "ailleurs.tgz") == "ailleurs.tgz"
+
+
+# --------------------------------------------------------------------------- #
+# zips
+# --------------------------------------------------------------------------- #
+def test_year_archive_names(tmp_path: Path) -> None:
+    yzip = main.YearArchive(tmp_path / "b-2020.zip", "2020")
+    when = dt.datetime(2020, 1, 2, 3, 4, 5)  # noqa: DTZ001 (naive)
+    first = yzip.add("INBOX", "20200102-030405", "Sujet", b"1", when)
+    second = yzip.add("INBOX", "20200102-030405", "SUJET", b"2", when)  # same, case aside
+    long_name = yzip.add("A/" + "B" * 150, "20200102-030405", "S" * 120, b"3", when)
+    root = yzip.add(".", "20200102-030405", "racine", b"4", None)
+    yzip.close()
+    assert first == "2020/INBOX/20200102-030405_Sujet.eml"
+    assert second == "2020/INBOX/20200102-030405_SUJET_1.eml"
+    assert long_name.endswith("_" + "S" * 20 + ".eml")  # subject cut to its minimum
+    assert root == "2020/20200102-030405_racine.eml"
+    assert yzip.count == 4
+    assert yzip.shortened == 1
+    with zipfile.ZipFile(tmp_path / "b-2020.zip") as zf:
+        assert zf.read(first) == b"1"
+        assert zf.getinfo(first).date_time == (2020, 1, 2, 3, 4, 4)  # 2 s resolution
+
+
+def test_verify_zips_detects_corruption(tmp_path: Path) -> None:
+    path = tmp_path / "b-2020.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("2020/a.eml", b"x" * 10_000)
+    assert main.verify_zips([path]) == []
+    data = bytearray(path.read_bytes())
+    data[60] ^= 0xFF  # inside the compressed data
+    path.write_bytes(bytes(data))
+    assert main.verify_zips([path])
+
+
+def test_single_run_refuses_a_second_run(tmp_path: Path) -> None:
+    lock = tmp_path / "paubry.lock"
+    with (main.single_run(lock, "paubry"), pytest.raises(main.AlreadyRunning),
+          main.single_run(lock, "paubry")):
+        pass
+    with main.single_run(lock, "paubry"):  # released: usable again
+        pass
+    assert not lock.exists()
+
+
+# --------------------------------------------------------------------------- #
+# whole run
+# --------------------------------------------------------------------------- #
+def make_archive(path: Path) -> None:
+    inbox = (
+        message("Wed Nov 20 19:10:03 2019",
+                "Date: Wed, 20 Nov 2019 19:10:03 +0100\nSubject: Un\nMessage-ID: <1@x>")
+        + message("Mon Jan 06 08:00:00 2025",
+                  "Date: Mon, 06 Jan 2025 08:00:00 +0100\nSubject: Deux\nMessage-ID: <2@x>")
+        + message("Mon Feb 30 10:00:00 2019", "Subject: Sans date")
+    )
+    copy = message("Wed Nov 20 19:10:03 2019",
+                   "Date: Wed, 20 Nov 2019 19:10:03 +0100\nSubject: Copie\nMessage-ID: <1@x>")
+    members = {
+        "store0/part0/paubry.export/INBOX": inbox,
+        "store0/part0/paubry.export/JRES.msg": b"",
+        "store0/part0/paubry.export/JRES/Conf": copy,
+        "store0/part0/paubry.export/README.txt": b"pas un mbox",
+    }
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+def test_process(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    out = tmp_path / "output"
+
+    code = main.process("paubry", archives, tmp_path / "tmp", out, None,
+                        None, 2025, "test")
+
+    assert code == 0
+    base = out / "paubry"
+    names = sorted(p.name for p in base.iterdir())
+    assert names == sorted([
+        "paubry.log", "paubry.sha256", "paubry.xlsx", "paubry.pdf",
+        *(f"paubry-{y}.{ext}" for y in ("2019", "2025", "unknown")
+          for ext in ("xlsx", "pdf", "zip")),
+    ])
+    assert not (tmp_path / "tmp" / "paubry").exists()
+
+    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:
+        assert sorted(zf.namelist()) == [
+            "2019/INBOX/20191120-191003_Un.eml",
+            "2019/JRES/Conf/20191120-191003_Copie.eml",
+        ]
+
+    rows = list(openpyxl.load_workbook(base / "paubry.xlsx").active.iter_rows(values_only=True))
+    header, data = rows[0], rows[1:]
+    assert len(data) == 4
+    row = dict(zip(header, data[-1], strict=True))  # the copy, read last
+    assert row["duplicate_of"] == "paubry-2019.zip/2019/INBOX/20191120-191003_Un.eml"
+    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:
+        assert row["sha256"] == hashlib.sha256(zf.read(row["output_file"])).hexdigest()
+
+    log = (base / "paubry.log").read_text(encoding="utf-8")
+    assert "Message sans date : INBOX | Sans date" in log
+    assert "Fichier ignoré (pas au format mbox)" in log
+    assert "Vérification des ZIP : OK" in log
+    assert str(tmp_path) not in log  # relative paths only
+
+    for line in (base / "paubry.sha256").read_text(encoding="utf-8").splitlines():
+        digest, name = line.split(" *")
+        assert hashlib.sha256((base / name).read_bytes()).hexdigest() == digest

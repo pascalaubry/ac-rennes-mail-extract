@@ -235,5 +235,19 @@ ruff check
 ruff format
 ```
 
+### Tests
+
+```
+pip install -e ".[test]"
+python -m pytest
+```
+
+Les tests (`tests/test_main.py`) portent sur le découpage des mbox, le
+décodage des en-têtes, le filtrage des années, les noms compatibles Windows,
+les archives ZIP (noms, dates, vérification), le verrou contre deux
+exécutions simultanées et un traitement complet d'une petite archive fabriquée
+pour l'occasion (ZIP, index, journal, empreintes). Ils n'utilisent ni
+`archives/`, ni `tmp/`, ni `output/`.
+
 `pyproject.toml` regroupe la configuration (`[tool.mypy]`, `[tool.ruff]`) et les
-extras `lint` et `build_exe`.
+extras `lint`, `test` et `build_exe`.
