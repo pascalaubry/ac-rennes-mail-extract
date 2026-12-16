@@ -77,11 +77,15 @@ output/
 └── <compte>/
     ├── <compte>.log           ← journal : anomalies et bilan du traitement
     ├── <compte>.xlsx          ← index global (tous les messages)
+    ├── <compte>.pdf           ← le même index, en PDF
     ├── <compte>-2018.xlsx     ← index de l'année 2018 uniquement
+    ├── <compte>-2018.pdf
     ├── <compte>-2018.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
     ├── <compte>-2019.xlsx
+    ├── <compte>-2019.pdf
     ├── <compte>-2019.zip
     ├── <compte>-unknown.xlsx  ← messages sans date exploitable
+    ├── <compte>-unknown.pdf
     └── <compte>-unknown.zip
 ```
 
@@ -102,7 +106,8 @@ Pour rester utilisables sous Windows :
   pas 180 caractères (il reste ainsi environ 80 caractères pour le dossier
   de décompression).
 
-Le journal `<compte>.log` (texte UTF-8) indique la version du programme,
+Le journal `<compte>.log` (texte UTF-8, chemins relatifs au dossier du
+programme) indique la version du programme,
 l'archive, les années traitées, puis les anomalies rencontrées (messages sans
 date, dossiers renommés pour Windows, fichiers de l'archive qui ne sont pas
 au format mbox) et le bilan final.
@@ -127,6 +132,13 @@ sur l'année.
 | `duplicate_of`      | Pour un doublon, `<zip>/<chemin>` de la première occurrence.      |
 | `zip`               | Nom de l'archive ZIP contenant le message.                        |
 | `output_file`       | Chemin du `.eml` dans l'archive ZIP.                              |
+
+Chaque classeur est accompagné d'une version PDF (`<compte>.pdf`,
+`<compte>-<année>.pdf`) : mêmes colonnes et mêmes lignes, une ligne par
+message sur des pages A3 paysage, avec l'en-tête répété sur chaque page et la
+numérotation des pages. Une valeur trop longue pour sa colonne y est coupée
+et se termine par « … » ; le classeur Excel la garde en entier. La police
+Arial de Windows est utilisée (Segoe UI Symbol pour les symboles).
 
 ### Format d'entrée attendu pour les archives
 

@@ -10,6 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
   "packaging ~= 26.3",
   "XlsxWriter ~= 3.2",
+  "fpdf2 ~= 2.8",
 ]
 
 [project.scripts]

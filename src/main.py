@@ -20,11 +20,12 @@ The script:
    ``<year>/<mail folder hierarchy>/<YYYYMMDD-HHMMSS>_<subject>.eml`` (the
    ``.eml`` files never exist on disk), and appends a row both to the global
    ``output/<base>/<base>.xlsx`` and to a per-year
-   ``output/<base>/<base>-<year>.xlsx`` (same columns);
+   ``output/<base>/<base>-<year>.xlsx`` (same columns), each index also being
+   written as a PDF beside it (``<base>.pdf``, ``<base>-<year>.pdf``);
 5. records the anomalies met and a final summary in ``output/<base>/<base>.log``
    (the summary is also shown on the console).
 
-Python 3.13. Third-party dependencies: ``packaging``, ``XlsxWriter``.
+Python 3.13. Third-party dependencies: ``packaging``, ``XlsxWriter``, ``fpdf2``.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import contextlib
 import datetime as dt
 import importlib.metadata
 import io
+import logging
 import os
 import re
 import shutil
@@ -54,6 +56,7 @@ from pathlib import Path
 from typing import Literal
 
 import xlsxwriter
+from fpdf import FPDF
 from packaging.version import Version
 
 from progress_bar import CountingStream, ProgressBar, format_duration, human_bytes
@@ -65,6 +68,10 @@ if getattr(sys, 'frozen', False):
 else:
     ROOT = Path(__file__).resolve().parent.parent
 
+
+# fpdf2 and fontTools would log every character missing from the PDF font
+logging.getLogger("fpdf").setLevel(logging.ERROR)
+logging.getLogger("fontTools").setLevel(logging.ERROR)
 
 APP_NAME: str = 'ac-rennes-mail-extract'
 APP_VERSION: Version = Version(importlib.metadata.version(APP_NAME))
@@ -400,17 +407,21 @@ class _XlsxTable:
     Rows must therefore be appended in order, and ``close()`` must be called to
     finalise the file -- callers register it with the ``ExitStack``.
 
-    ``columns`` gives, for each column, its header, its width and its kind:
-    ``"text"``, ``"int"`` or ``"date"`` (a ``datetime`` or ``None``).
+    ``columns`` gives, for each column, its header, its maximum width and its
+    kind: ``"text"``, ``"int"`` or ``"date"`` (a ``datetime`` or ``None``).
+    Each column is sized to its longest value, within that maximum: XlsxWriter's
+    ``autofit()`` cannot do it in ``constant_memory`` mode, so the lengths are
+    tracked while appending and the widths set on ``close()``.
     """
 
     def __init__(self, path: Path, columns: list[tuple[str, int, str]]) -> None:
         self._wb = xlsxwriter.Workbook(str(path), {"constant_memory": True})
         self._ws = self._wb.add_worksheet()
         self._kinds = [kind for _, _, kind in columns]
+        self._max_widths = [width for _, width, _ in columns]
+        # the header, plus room for the bold font and the filter button
+        self._widths = [len(header) + 3 for header, _, _ in columns]
         self._date = self._wb.add_format({"num_format": "yyyy-mm-dd hh:mm:ss"})
-        for col, (_, width, _) in enumerate(columns):
-            self._ws.set_column(col, col, width)
         self._ws.freeze_panes(1, 0)
         self._ws.write_row(0, 0, [h for h, _, _ in columns],
                            self._wb.add_format({"bold": True}))
@@ -423,16 +434,156 @@ class _XlsxTable:
             if kind == "date":
                 assert isinstance(value, dt.datetime)
                 self._ws.write_datetime(self._row, col, value, self._date)
+                length = len("yyyy-mm-dd hh:mm:ss")
             elif kind == "int":
                 self._ws.write_number(self._row, col, value)
+                length = len(str(value))
             else:
-                self._ws.write_string(self._row, col, str(value)[:_XLSX_MAX_STR])
+                text = str(value)[:_XLSX_MAX_STR]
+                self._ws.write_string(self._row, col, text)
+                length = len(text)
+            self._widths[col] = max(self._widths[col], length + 1)
         self._row += 1
 
     def close(self) -> None:
+        for col, (width, max_width) in enumerate(
+                zip(self._widths, self._max_widths, strict=True)):
+            self._ws.set_column(col, col, min(width, max_width))
         # filter buttons on the header, over every row written
         self._ws.autofilter(0, 0, max(self._row - 1, 1), len(self._kinds) - 1)
         self._wb.close()
+
+
+# TrueType fonts tried for the PDF indexes (Windows first), as (regular, bold);
+# subjects and names can hold any character, which the PDF core fonts cannot.
+_PDF_FONTS: list[tuple[Path, Path]] = [
+    (Path(r"C:\Windows\Fonts\arial.ttf"), Path(r"C:\Windows\Fonts\arialbd.ttf")),
+    (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")),
+]
+# used for the characters missing from the main font (symbols, emoji)
+_PDF_FALLBACK_FONT = Path(r"C:\Windows\Fonts\seguisym.ttf")
+
+
+class _PdfTable:
+    """The PDF version of an index: same columns and rows as the ``.xlsx``,
+    one line per message on A3 landscape pages, the header repeated on every
+    page. A value too long for its column is cut and ends with "…" (the
+    ``.xlsx`` keeps it whole). The pages are written on ``close()``.
+
+    ``columns`` gives, for each column, its header and its width in mm; the
+    widths should add up to the page width less the margins (404 mm).
+    """
+
+    _MARGIN = 8.0
+    _LINE = 3.0  # row height, mm
+    _FONT_SIZE = 6.0
+
+    def __init__(self, path: Path, title: str,
+                 columns: list[tuple[str, float]]) -> None:
+        self._path = path
+        self._headers = [h for h, _ in columns]
+        self._widths = [w for _, w in columns]
+        pdf = FPDF(orientation="L", unit="mm", format="A3")
+        pdf.set_title(title)
+        pdf.set_creator(f"{APP_NAME} {APP_VERSION}")
+        pdf.set_margins(self._MARGIN, self._MARGIN, self._MARGIN)
+        pdf.set_auto_page_break(False)
+        self._font = "Helvetica"  # core font: Latin-1 only
+        for regular, bold in _PDF_FONTS:
+            if regular.is_file() and bold.is_file():
+                pdf.add_font("Index", "", str(regular))
+                pdf.add_font("Index", "B", str(bold))
+                self._font = "Index"
+                if _PDF_FALLBACK_FONT.is_file():
+                    pdf.add_font("IndexFallback", "", str(_PDF_FALLBACK_FONT))
+                    pdf.set_fallback_fonts(["IndexFallback"])
+                break
+        pdf.alias_nb_pages()
+        self._pdf = pdf
+        self._title = title
+        self._bottom = pdf.h - self._MARGIN - self._LINE * 2  # room for the footer
+        self._new_page()
+
+    def _new_page(self) -> None:
+        pdf = self._pdf
+        if pdf.page:
+            self._footer()
+        pdf.add_page()
+        pdf.set_font(self._font, "B", self._FONT_SIZE + 2)
+        pdf.cell(0, self._LINE * 1.5, self._text(self._title))
+        pdf.ln(self._LINE * 2)
+        pdf.set_font(self._font, "B", self._FONT_SIZE)
+        for header, width in zip(self._headers, self._widths, strict=True):
+            pdf.cell(width, self._LINE, self._fit(header, width), border="B")
+        pdf.ln()
+        pdf.set_font(self._font, "", self._FONT_SIZE)
+
+    def _footer(self) -> None:
+        pdf = self._pdf
+        pdf.set_xy(self._MARGIN, pdf.h - self._MARGIN - self._LINE)
+        pdf.set_font(self._font, "", self._FONT_SIZE)
+        pdf.cell(0, self._LINE, f"{pdf.page} / {{nb}}", align="R")
+
+    def _text(self, value: str) -> str:
+        if self._font == "Helvetica":
+            return value.encode("latin-1", "replace").decode("latin-1")
+        return value
+
+    def _fit(self, value: str, width: float) -> str:
+        """``value``, cut with "…" so that it fits ``width`` mm."""
+        value = self._text(value)
+        room = width - 2 * self._pdf.c_margin
+        if self._pdf.get_string_width(value) <= room:
+            return value
+        ellipsis = "…" if self._font != "Helvetica" else "..."
+        lo, hi = 0, len(value)
+        while lo < hi:  # longest prefix that fits with the ellipsis
+            mid = (lo + hi + 1) // 2
+            if self._pdf.get_string_width(value[:mid] + ellipsis) <= room:
+                lo = mid
+            else:
+                hi = mid - 1
+        return value[:lo] + ellipsis
+
+    def append(self, values: list[object]) -> None:
+        if self._pdf.get_y() > self._bottom:
+            self._new_page()
+        for value, width in zip(values, self._widths, strict=True):
+            if value is None:
+                text = ""
+            elif isinstance(value, dt.datetime):
+                text = value.strftime("%Y-%m-%d %H:%M:%S")
+            else:
+                text = str(value)
+            self._pdf.cell(width, self._LINE, self._fit(text, width), border="B",
+                           align="R" if isinstance(value, int) else "L")
+        self._pdf.ln()
+
+    def close(self) -> None:
+        self._footer()
+        self._pdf.output(str(self._path))
+
+
+class IndexTables:
+    """One index, written both as ``<stem>.xlsx`` and ``<stem>.pdf``."""
+
+    def __init__(self, directory: Path, stem: str) -> None:
+        self._xlsx = _XlsxTable(directory / f"{stem}.xlsx", INDEX_COLUMNS)
+        self._pdf = _PdfTable(
+            directory / f"{stem}.pdf", stem,
+            [(header, pdf_width) for header, _, _, pdf_width in INDEX_COLUMNS_PDF],
+        )
+
+    def append(self, values: list[object]) -> None:
+        self._xlsx.append(values)
+        self._pdf.append(values)
+
+    def close(self) -> None:
+        try:
+            self._xlsx.close()
+        finally:
+            self._pdf.close()
 
 
 def logical_folder(member_name: str) -> Path:
@@ -528,22 +679,38 @@ def rmtree_interactive(path: Path) -> None:
 # driver
 # --------------------------------------------------------------------------- #
 INDEX_COLUMNS: list[tuple[str, int, str]] = [
-    # (header, width, kind) -- see _XlsxTable
-    ("year", 8, "text"),
-    ("folder", 30, "text"),
-    ("date", 19, "date"),
-    ("subject", 60, "text"),
-    ("from", 30, "text"),
-    ("to", 30, "text"),
-    ("cc", 20, "text"),
-    ("bcc", 12, "text"),
-    ("size", 10, "int"),
-    ("attachments", 12, "int"),
-    ("message_id", 30, "text"),
-    ("duplicate_of", 30, "text"),
-    ("zip", 22, "text"),
-    ("output_file", 60, "text"),
+    # (header, maximum width, kind) -- see _XlsxTable
+    ("year", 10, "text"),
+    ("folder", 50, "text"),
+    ("date", 22, "date"),
+    ("subject", 80, "text"),
+    ("from", 40, "text"),
+    ("to", 60, "text"),
+    ("cc", 60, "text"),
+    ("bcc", 60, "text"),
+    ("size", 12, "int"),
+    ("attachments", 16, "int"),
+    ("message_id", 60, "text"),
+    ("duplicate_of", 80, "text"),
+    ("zip", 30, "text"),
+    ("output_file", 100, "text"),
 ]
+# the same columns, with their width in the PDF indexes (mm, 404 in all)
+INDEX_COLUMNS_PDF: list[tuple[str, int, str, float]] = [
+    (*column, pdf_width) for column, pdf_width in zip(INDEX_COLUMNS, [
+        8, 30, 27, 75, 35, 33, 20, 12, 10, 13, 28, 25, 22, 66,
+    ], strict=True)
+]
+
+
+def relative_path(path: Path) -> str:
+    """``path`` relative to the program's folder (``ROOT``), for the journal:
+    no user name or local folder layout ends up in archived files. A path
+    outside ``ROOT`` is shown by its name only."""
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.name
 
 
 def thousands(n: int) -> str:
@@ -603,7 +770,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     report = Report(base_dir / f"{base}.log", bar)
     report.write(f"{APP_NAME} {APP_VERSION}")
     report.write(f"Début : {dt.datetime.now().astimezone():%Y-%m-%d %H:%M:%S}")
-    report.write(f"Archive : {archive} ({human_bytes(archive.stat().st_size)})")
+    report.write(f"Archive : {relative_path(archive)} ({human_bytes(archive.stat().st_size)})")
     report.write(f"Années traitées : {scope_label or 'toutes'}")
     if limit is not None:
         report.write(f"Limite : {thousands(limit)} messages")
@@ -618,14 +785,14 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     first_seen: dict[str, str] = {}  # Message-ID -> "<zip>/<path in zip>"
     renamed_folders: set[str] = set()
 
-    # the global <base>.xlsx, plus one <base>-<year>.xlsx and one
+    # the global <base>.xlsx/.pdf, plus one <base>-<year>.xlsx/.pdf and one
     # <base>-<year>.zip per year (created lazily, finalised by the ExitStack)
-    tables: dict[str, _XlsxTable] = {}
+    tables: dict[str, IndexTables] = {}
     zips: dict[str, YearArchive] = {}
 
     with contextlib.ExitStack() as outputs:
         outputs.callback(report.close)  # also on error; the summary reopens it
-        index = _XlsxTable(base_dir / f"{base}.xlsx", INDEX_COLUMNS)
+        index = IndexTables(base_dir, base)
         outputs.callback(index.close)
 
         with archive.open("rb") as raw:
@@ -677,7 +844,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                             yzip = YearArchive(base_dir / f"{base}-{year}.zip", year)
                             zips[year] = yzip
                             outputs.callback(yzip.close)
-                            table = _XlsxTable(base_dir / f"{base}-{year}.xlsx", INDEX_COLUMNS)
+                            table = IndexTables(base_dir, f"{base}-{year}")
                             tables[year] = table
                             outputs.callback(table.close)
                         arcname = yzip.add(folder_posix, stamp, meta.subject, msg, when)
@@ -711,6 +878,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                     fpath.unlink()  # processed -> drop it before the next member
 
         bar.close()
+        print("Écriture des index (XLSX et PDF)...")
         if not report.anomalies:
             report.write("  aucune")
     # leaving the ExitStack closed the zips and the workbooks: sizes are final
@@ -722,13 +890,16 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
 
     shortened = sum(z.shortened for z in zips.values())
     with report.path.open("a", encoding="utf-8", newline="\r\n") as log:
-        def show(text: str = "") -> None:
+        def show(text: str = "", log_text: str | None = None) -> None:
+            """Console and journal; ``log_text`` replaces ``text`` in the
+            journal, which only holds relative paths."""
             print(text)
-            log.write(text + "\n")
+            log.write((text if log_text is None else log_text) + "\n")
 
         show()
-        show(f"Terminé en {format_duration(time.monotonic() - started)} : "
-             f"{thousands(total)} message(s) -> {base_dir}")
+        done = (f"Terminé en {format_duration(time.monotonic() - started)} : "
+                f"{thousands(total)} message(s) -> ")
+        show(done + str(base_dir), done + relative_path(base_dir))
         if zips:
             show(f"  {'Année':<8}{'Messages':>10}  {'Zip':>10}")
             for year in sorted(zips):
@@ -740,7 +911,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         show(f"  Doublons (même Message-ID) : {thousands(duplicates)}")
         show(f"  Noms de fichiers raccourcis : {thousands(shortened)}")
         show(f"  Anomalies : {thousands(report.anomalies)}")
-        show(f"Journal : {report.path}")
+        print(f"Journal : {report.path}")
     return 0
 
 
