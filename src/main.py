@@ -537,6 +537,9 @@ class _PdfTable:
         self._pdf = pdf
         self._title = title
         self._bottom = pdf.h - self._MARGIN - self._LINE * 2  # room for the footer
+        self._char_widths: dict[str, dict[str, float]] = {}
+        self._in_font: dict[str, dict[str, bool]] = {}
+        self._y = 0.0
         self._new_page()
 
     def _new_page(self) -> None:
@@ -544,19 +547,20 @@ class _PdfTable:
         if pdf.page:
             self._footer()
         pdf.add_page()
+        y = self._MARGIN
         pdf.set_font(self._font, "B", self._FONT_SIZE + 2)
-        pdf.cell(0, self._LINE * 1.5, self._text(self._title))
-        pdf.ln(self._LINE * 2)
+        pdf.text(self._MARGIN, y + self._LINE, self._text(self._title))
+        y += self._LINE * 2
         pdf.set_font(self._font, "B", self._FONT_SIZE)
-        for header, width in zip(self._headers, self._widths, strict=True):
-            pdf.cell(width, self._LINE, self._fit(header, width), border="B")
-        pdf.ln()
+        self._row(y, self._headers, [False] * len(self._headers), "B")
+        self._y = y + self._LINE
         pdf.set_font(self._font, "", self._FONT_SIZE)
 
     def _footer(self) -> None:
         pdf = self._pdf
-        pdf.set_xy(self._MARGIN, pdf.h - self._MARGIN - self._LINE)
         pdf.set_font(self._font, "", self._FONT_SIZE)
+        # cell(), not text(): only cell() replaces the {nb} page-count alias
+        pdf.set_xy(self._MARGIN, pdf.h - self._MARGIN - self._LINE)
         pdf.cell(0, self._LINE, f"{pdf.page} / {{nb}}", align="R")
 
     def _text(self, value: str) -> str:
@@ -564,35 +568,97 @@ class _PdfTable:
             return value.encode("latin-1", "replace").decode("latin-1")
         return value
 
-    def _fit(self, value: str, width: float) -> str:
-        """``value``, cut with "…" so that it fits ``width`` mm."""
-        value = self._text(value)
-        room = width - 2 * self._pdf.c_margin
+    def _width(self, text: str, style: str) -> float:
+        """Width of ``text`` in mm, from a per-character cache: far quicker
+        than ``FPDF.get_string_width`` (there is no kerning to account for)."""
+        widths = self._char_widths.setdefault(style, {})
+        total = 0.0
+        for ch in text:
+            w = widths.get(ch)
+            if w is None:
+                w = widths[ch] = self._pdf.get_string_width(ch)
+            total += w
+        return total
+
+    def _all_in_font(self, text: str, style: str) -> bool:
+        """Whether the main font has a glyph for every character of ``text``:
+        ``FPDF.text()`` cannot use the fallback font for the others."""
+        cmap = getattr(self._pdf.current_font, "cmap", None)
+        if cmap is None:  # core font: _text() already made it Latin-1
+            return True
+        known = self._in_font.setdefault(style, {})
+        for ch in text:
+            ok = known.get(ch)
+            if ok is None:
+                ok = known[ch] = ord(ch) in cmap
+            if not ok:
+                return False
+        return True
+
+    def _fit_slow(self, value: str, room: float) -> str:
+        """Like ``_fit`` with ``FPDF.get_string_width``, which accounts for
+        the fallback font: for the rare values that need it."""
         if self._pdf.get_string_width(value) <= room:
             return value
-        ellipsis = "…" if self._font != "Helvetica" else "..."
         lo, hi = 0, len(value)
         while lo < hi:  # longest prefix that fits with the ellipsis
             mid = (lo + hi + 1) // 2
-            if self._pdf.get_string_width(value[:mid] + ellipsis) <= room:
+            if self._pdf.get_string_width(value[:mid] + "…") <= room:
                 lo = mid
             else:
                 hi = mid - 1
-        return value[:lo] + ellipsis
+        return value[:lo] + "…"
+
+    def _fit(self, value: str, room: float, style: str) -> tuple[str, float]:
+        """``value`` cut with "…" so that it fits ``room`` mm, and its width."""
+        width = self._width(value, style)
+        if width <= room:
+            return value, width
+        ellipsis = "…" if self._font != "Helvetica" else "..."
+        room -= self._width(ellipsis, style)
+        width = 0.0
+        for i, ch in enumerate(value):  # longest prefix that fits
+            w = self._width(ch, style)
+            if width + w > room:
+                value = value[:i]
+                break
+            width += w
+        return value + ellipsis, width + self._width(ellipsis, style)
+
+    def _row(self, y: float, texts: list[str], right: list[bool], style: str) -> None:
+        """Draw one line of the table at ``y``, then a rule under it."""
+        pdf = self._pdf
+        pad = pdf.c_margin
+        baseline = y + self._LINE * 0.75
+        x = self._MARGIN
+        for text, width, align_right in zip(texts, self._widths, right, strict=True):
+            text = self._text(text)
+            if not text:
+                pass
+            elif self._all_in_font(text, style):
+                text, text_width = self._fit(text, width - 2 * pad, style)
+                pdf.text(x + width - pad - text_width if align_right else x + pad,
+                         baseline, text)
+            else:  # cell() is slower, but uses the fallback font
+                pdf.set_xy(x, y)
+                pdf.cell(width, self._LINE, self._fit_slow(text, width - 2 * pad),
+                         align="R" if align_right else "L")
+            x += width
+        pdf.line(self._MARGIN, y + self._LINE, x, y + self._LINE)
 
     def append(self, values: list[object]) -> None:
-        if self._pdf.get_y() > self._bottom:
+        if self._y > self._bottom:
             self._new_page()
-        for value, width in zip(values, self._widths, strict=True):
+        texts: list[str] = []
+        for value in values:
             if value is None:
-                text = ""
+                texts.append("")
             elif isinstance(value, dt.datetime):
-                text = value.strftime("%Y-%m-%d %H:%M:%S")
+                texts.append(value.strftime("%Y-%m-%d %H:%M:%S"))
             else:
-                text = str(value)
-            self._pdf.cell(width, self._LINE, self._fit(text, width), border="B",
-                           align="R" if isinstance(value, int) else "L")
-        self._pdf.ln()
+                texts.append(str(value))
+        self._row(self._y, texts, [isinstance(v, int) for v in values], "")
+        self._y += self._LINE
 
     def close(self) -> None:
         self._footer()
