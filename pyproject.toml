@@ -38,6 +38,11 @@ test = [
   "pytest ~= 9.2",
 ]
 
+[tool.ruff.lint]
+# ruff's default rules (which change between versions), plus all the time-zone
+# rules: a date is read naive only on purpose, with a "noqa: DTZ..." comment
+extend-select = ["DTZ"]
+
 [tool.ruff.format]
 quote-style = "single"
 
