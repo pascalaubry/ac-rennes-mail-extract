@@ -856,6 +856,15 @@ def verify_zips(paths: list[Path]) -> list[str]:
     return problems
 
 
+def _file_sha256(path: Path, bar: ProgressBar) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            digest.update(chunk)
+            bar.update(add=len(chunk))
+    return digest.hexdigest()
+
+
 def write_checksums(directory: Path, sums_path: Path) -> None:
     """Write the SHA-256 of every file of ``directory`` into ``sums_path``, in
     the ``sha256sum`` format (``<hash> *<name>``), checkable with
@@ -865,14 +874,55 @@ def write_checksums(directory: Path, sums_path: Path) -> None:
     lines: list[str] = []
     for f in files:
         bar.update(label=f"empreinte {f.name}", force=True)
-        digest = hashlib.sha256()
-        with f.open("rb") as fh:
-            while chunk := fh.read(1024 * 1024):
-                digest.update(chunk)
-                bar.update(add=len(chunk))
-        lines.append(f"{digest.hexdigest()} *{f.name}\n")
+        lines.append(f"{_file_sha256(f, bar)} *{f.name}\n")
     bar.close()
     sums_path.write_text("".join(lines), encoding="utf-8", newline="\n")
+
+
+def check_outputs(output_dir: Path) -> int:
+    """``--check``: compare every file of every account folder of
+    ``output_dir`` with its ``<account>.sha256``. Report, per account, the
+    files modified, missing, or present but not listed, and the accounts with
+    no checksum file (run interrupted, or older version). 0 if all is intact."""
+    if not output_dir.is_dir():
+        raise FileNotFoundError(f"Répertoire de sortie introuvable : {output_dir}")
+    accounts = sorted(d for d in output_dir.iterdir() if d.is_dir())
+    if not accounts:
+        raise FileNotFoundError(f"Aucun compte dans {output_dir}")
+    print(f"Vérification des empreintes dans {output_dir}")
+    failed = 0
+    for account in accounts:
+        sums_path = account / f"{account.name}.sha256"
+        if not sums_path.is_file():
+            print(f"\n{account.name} : ÉCHEC, pas de fichier {sums_path.name}"
+                  + (" (traitement interrompu)" if (account / INCOMPLETE_MARKER).exists() else ""))
+            failed += 1
+            continue
+        expected: dict[str, str] = {}
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            digest, sep, name = line.partition(" *")
+            if sep:
+                expected[name] = digest.lower()
+        present = {f.name for f in account.iterdir() if f.is_file() and f != sums_path}
+        listed = sorted(n for n in expected if n in present)
+        bar = ProgressBar(sum((account / n).stat().st_size for n in listed))
+        problems: list[str] = []
+        for name in listed:
+            bar.update(label=f"{account.name}/{name}", force=True)
+            if _file_sha256(account / name, bar) != expected[name]:
+                problems.append(f"modifié : {name}")
+        bar.close()
+        problems += [f"absent : {n}" for n in sorted(set(expected) - present)]
+        problems += [f"non répertorié : {n}" for n in sorted(present - set(expected))]
+        if problems:
+            failed += 1
+            print(f"{account.name} : ÉCHEC ({len(listed)} fichier(s) contrôlé(s))")
+            for problem in problems:
+                print(f"  {problem}")
+        else:
+            print(f"{account.name} : OK ({len(listed)} fichier(s) intact(s))")
+    print(f"\nBilan : {len(accounts) - failed} compte(s) intact(s), {failed} en échec.")
+    return 1 if failed else 0
 
 
 INCOMPLETE_MARKER = "TRAITEMENT-INCOMPLET.txt"
@@ -1164,6 +1214,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"le répertoire de sortie (par défaut : {default_output_dir})")
     p.add_argument("--limit", type=int, default=None,
                    help="le nombre maximum de messages à traiter (pour test, 0 = pas de limite)")
+    p.add_argument("--check", action="store_true",
+                   help="vérifier, avec les empreintes SHA-256, que les fichiers produits de "
+                        "tous les comptes du répertoire de sortie n'ont pas été modifiés, "
+                        "sans rien traiter")
     return p
 
 
@@ -1175,6 +1229,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     limit = args.limit or None  # 0 (or omitted) means "no limit"
     try:
+        if args.check:
+            return check_outputs(args.output_dir)
         base = choose_base(args.archives_dir)
         scope_label, min_year, max_year = choose_year_scope(dt.datetime.now().astimezone().year)
         with single_run(args.tmp_dir / f"{base}.lock", base):

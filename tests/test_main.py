@@ -313,3 +313,25 @@ def test_process_limit(tmp_path: Path) -> None:
     anomalies, summary = log.split("Terminé en")
     assert "Limite atteinte" not in anomalies  # not an anomaly
     assert "Limite atteinte : 1 messages (traitement partiel)" in summary
+
+
+def test_check_outputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    out = tmp_path / "output"
+    main.process("paubry", archives, tmp_path / "tmp", out, None)
+    assert main.check_outputs(out) == 0
+    assert "paubry : OK" in capsys.readouterr().out
+
+    base = out / "paubry"
+    (base / "paubry.log").write_text("modifié", encoding="utf-8")
+    (base / "paubry-2025.pdf").unlink()
+    (base / "ajout.txt").write_text("x", encoding="utf-8")
+    (out / "autre").mkdir()  # an account without a checksum file
+    assert main.check_outputs(out) == 1
+    report = capsys.readouterr().out
+    assert "modifié : paubry.log" in report
+    assert "absent : paubry-2025.pdf" in report
+    assert "non répertorié : ajout.txt" in report
+    assert "autre : ÉCHEC, pas de fichier autre.sha256" in report

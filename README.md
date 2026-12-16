@@ -76,6 +76,7 @@ Les options suivantes sont disponibles :
 | `--tmp-dir`      | `./tmp`      | Dossier d'extraction temporaire (vidé en fin de course).   |
 | `--output-dir`   | `./output`   | Dossier contenant les fichiers à archiver.                 |
 | `--limit N`      | (aucune)     | S'arrêter après `N` messages (tests). `0` = pas de limite. |
+| `--check`        |              | Vérifier les fichiers produits (voir plus bas).            |
 | `-h`, `--help`   |              | Aide.                                                      |
 
 Exemple :
@@ -127,14 +128,27 @@ En fin de traitement, chaque archive ZIP est relue en entier pour vérifier
 son intégrité (le résultat figure dans le bilan, et le programme se termine
 en erreur si une archive est défectueuse). Le fichier `<compte>.sha256` donne
 ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, XLSX, PDF, journal),
-au format de `sha256sum`. Pour vérifier plus tard qu'un fichier n'a pas été
-modifié, sous Windows :
+au format de `sha256sum`. Pour vérifier plus tard que les fichiers n'ont pas
+été modifiés :
+
+```
+ac-rennes-mail-extract-x.y.z.exe --check
+```
+
+contrôle tous les comptes du dossier de sortie (`--output-dir` pour en
+désigner un autre) et signale, pour chacun, les fichiers modifiés, absents ou
+non répertoriés, ainsi que les comptes sans fichier `<compte>.sha256`
+(traitement interrompu). Le programme se termine en erreur si un compte n'est
+pas intact. Sans le programme, sous Windows :
 
 ```
 Get-FileHash -Algorithm SHA256 <compte>-2019.zip
 ```
 
-et comparer avec la ligne correspondante de `<compte>.sha256`. L'empreinte de
+et comparer avec la ligne correspondante de `<compte>.sha256` (ou
+`sha256sum -c <compte>.sha256` sous Linux ou Git Bash). Une copie de
+`<compte>.sha256` conservée ailleurs protège aussi contre la modification
+simultanée d'un fichier et de son empreinte. L'empreinte de
 chaque message (colonne `sha256` des classeurs) permet le même contrôle pour
 un `.eml` extrait d'une archive.
 
