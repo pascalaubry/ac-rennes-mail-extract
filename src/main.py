@@ -21,7 +21,8 @@ The script:
    ``<year>/<mail folder hierarchy>/<YYYYMMDD-HHMMSS>_<subject>.eml`` (the
    ``.eml`` files never exist on disk), and appends a row both to the global
    ``<base>-<date>.xlsx`` and to a per-year ``<base>-<year>-<date>.xlsx``
-   (same columns), each index also being written as a PDF beside it;
+   (same columns), each index also being written beside it as a CSV
+   (UTF-8, ``;``-separated: the long-term, software-independent copy) and a PDF;
 5. writes the finding aid of the mailbox in EAD 2002, ``<base>-<date>.xml``:
    the mailbox, its years and its mail folders, with their dates and extent;
 6. records the anomalies met and a final summary in ``<base>-<date>.log``
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import datetime as dt
 import hashlib
 import importlib.metadata
@@ -517,6 +519,37 @@ class _XlsxTable:
         self._wb.close()
 
 
+class _CsvTable:
+    """The CSV version of an index, the one meant to last: plain text that any
+    software reads, now or in decades, unlike the ``.xlsx`` format.
+
+    RFC 4180, but for the separator: UTF-8 with a BOM and a semicolon
+    separator, which a French Excel opens right with a double click; CRLF
+    line ends, a header line, values in double quotes when they hold a
+    semicolon, a quote or a line break (quotes doubled inside). Dates
+    are ISO 8601 (``YYYY-MM-DD HH:MM:SS``, empty if unknown), numbers are
+    plain digits, and no value is cut (the ``.xlsx`` stops at Excel's
+    32,767 characters a cell). Rows are written as they come; ``close()``
+    must be called.
+    """
+
+    def __init__(self, path: Path, columns: list[tuple[str, int, str]]) -> None:
+        self._fh = path.open("w", encoding="utf-8-sig", newline="")
+        self._writer = csv.writer(self._fh, delimiter=";", lineterminator="\r\n")
+        self._writer.writerow([header for header, _, _ in columns])
+
+    def append(self, values: list[object]) -> None:
+        self._writer.writerow([
+            "" if value is None
+            else value.strftime("%Y-%m-%d %H:%M:%S") if isinstance(value, dt.datetime)
+            else value
+            for value in values
+        ])
+
+    def close(self) -> None:
+        self._fh.close()
+
+
 # TrueType fonts tried for the PDF indexes (Windows first), as (regular, bold);
 # subjects and names can hold any character, which the PDF core fonts cannot.
 _PDF_FONTS: list[tuple[Path, Path]] = [
@@ -695,9 +728,10 @@ class _PdfTable:
 
 
 class IndexTables:
-    """One index, written both as ``<stem>.xlsx`` and ``<stem>.pdf``."""
+    """One index, written as ``<stem>.csv``, ``<stem>.xlsx`` and ``<stem>.pdf``."""
 
     def __init__(self, directory: Path, stem: str) -> None:
+        self._csv = _CsvTable(directory / f"{stem}.csv", INDEX_COLUMNS)
         self._xlsx = _XlsxTable(directory / f"{stem}.xlsx", INDEX_COLUMNS)
         self._pdf = _PdfTable(
             directory / f"{stem}.pdf", stem,
@@ -708,14 +742,18 @@ class IndexTables:
         self._pdf_cols = [i for i, c in enumerate(INDEX_COLUMNS_PDF) if c[3]]
 
     def append(self, values: list[object]) -> None:
+        self._csv.append(values)
         self._xlsx.append(values)
         self._pdf.append([values[i] for i in self._pdf_cols])
 
     def close(self) -> None:
         try:
-            self._xlsx.close()
+            self._csv.close()
         finally:
-            self._pdf.close()
+            try:
+                self._xlsx.close()
+            finally:
+                self._pdf.close()
 
 
 def logical_folder(member_name: str) -> Path:
@@ -1100,7 +1138,7 @@ def write_ead(path: Path, ident: str, base: str, address: str, day: str,
          "des dossiers de la messagerie. Les messages sans date exploitable sont "
          "regroupés à part.")
     _ead(_ead(archdesc, "otherfindaid"), "p",
-         f"Index détaillé de tous les messages : {index_names['']}.xlsx et .pdf.")
+         f"Index détaillé de tous les messages : {index_names['']}.csv, .xlsx et .pdf.")
     process_info = _ead(archdesc, "processinfo")
     _ead(process_info, "p",
          f"Extraction de l'archive {archive} par {APP_NAME} {APP_VERSION} le "
@@ -1118,7 +1156,7 @@ def write_ead(path: Path, ident: str, base: str, address: str, day: str,
                                        f"{{{XLINK_NS}}}href": zip_names[year],
                                        f"{{{XLINK_NS}}}title": f"Archive ZIP ({label})"})
             _ead(_ead(series, "otherfindaid"), "p",
-                 f"Index détaillé des messages : {index_names[year]}.xlsx et .pdf.")
+                 f"Index détaillé des messages : {index_names[year]}.csv, .xlsx et .pdf.")
             _ead_folders(series, tree, year, zip_names[year])
 
     ET.indent(ead, space="  ")
@@ -1240,8 +1278,8 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     first_seen: dict[str, str] = {}  # Message-ID -> "<zip>/<path in zip>"
     renamed_folders: set[str] = set()
 
-    # the global <base>.xlsx/.pdf, plus one <base>-<year>.xlsx/.pdf and one
-    # <base>-<year>.zip per year (created lazily, finalised by the ExitStack)
+    # the global <base>.csv/.xlsx/.pdf, plus one <base>-<year>.csv/.xlsx/.pdf
+    # and one <base>-<year>.zip per year (created lazily, finalised by the ExitStack)
     tables: dict[str, IndexTables] = {}
     zips: dict[str, YearArchive] = {}
     # year -> mail folder -> its messages, for the EAD finding aid
@@ -1358,7 +1396,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
 
         bar.update(done=stream.count)
         bar.close()
-        print("Écriture des index (XLSX et PDF)...")
+        print("Écriture des index (CSV, XLSX et PDF)...")
         if not report.anomalies:
             report.write("  aucune")
     # leaving the ExitStack closed the zips and the workbooks: sizes are final

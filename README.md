@@ -3,7 +3,8 @@
 `ac-rennes-mail-extract` permet l'extraction d'une archive de boîte aux lettres 
 de l'Académie de Rennes (export Oracle / Sun Java System Messaging Server) vers 
 une arborescence de fichiers `.eml` classés par année, accompagnée d'un index 
-Excel (`.xlsx`) — en vue d'un archivage pérenne (contexte SSI / archivage).
+des messages (CSV, Excel `.xlsx` et PDF) — en vue d'un archivage pérenne
+(contexte SSI / archivage).
 
 ## Documentation utilisateur
 
@@ -98,16 +99,20 @@ output/
 └── <compte>-<AAAAMMJJ>/
     ├── <compte>-<AAAAMMJJ>.log           ← journal : anomalies et bilan du traitement
     ├── <compte>-<AAAAMMJJ>.sha256        ← empreintes SHA-256 de tous les fichiers ci-dessous
-    ├── <compte>-<AAAAMMJJ>.xlsx          ← index global (tous les messages)
+    ├── <compte>-<AAAAMMJJ>.csv           ← index global (tous les messages), format pérenne
+    ├── <compte>-<AAAAMMJJ>.xlsx          ← le même index, pour Excel
     ├── <compte>-<AAAAMMJJ>.pdf           ← le même index, en PDF
     ├── <compte>-<AAAAMMJJ>.xml           ← instrument de recherche EAD 2002
-    ├── <compte>-2018-<AAAAMMJJ>.xlsx     ← index de l'année 2018 uniquement
+    ├── <compte>-2018-<AAAAMMJJ>.csv      ← index de l'année 2018 uniquement
+    ├── <compte>-2018-<AAAAMMJJ>.xlsx
     ├── <compte>-2018-<AAAAMMJJ>.pdf
     ├── <compte>-2018-<AAAAMMJJ>.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
+    ├── <compte>-2019-<AAAAMMJJ>.csv
     ├── <compte>-2019-<AAAAMMJJ>.xlsx
     ├── <compte>-2019-<AAAAMMJJ>.pdf
     ├── <compte>-2019-<AAAAMMJJ>.zip
-    ├── <compte>-unknown-<AAAAMMJJ>.xlsx  ← messages sans date exploitable
+    ├── <compte>-unknown-<AAAAMMJJ>.csv   ← messages sans date exploitable
+    ├── <compte>-unknown-<AAAAMMJJ>.xlsx
     ├── <compte>-unknown-<AAAAMMJJ>.pdf
     └── <compte>-unknown-<AAAAMMJJ>.zip
 ```
@@ -132,7 +137,7 @@ Pour rester utilisables sous Windows :
 En fin de traitement, chaque archive ZIP est relue en entier pour vérifier
 son intégrité (le résultat figure dans le bilan, et le programme se termine
 en erreur si une archive est défectueuse). Le fichier `<compte>-<AAAAMMJJ>.sha256` donne
-ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, XLSX, PDF, journal),
+ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, CSV, XLSX, PDF, journal),
 au format de `sha256sum` (instrument de recherche EAD compris). Pour vérifier plus tard que les fichiers n'ont pas
 été modifiés :
 
@@ -185,7 +190,29 @@ sur l'année.
 | `output_file`       | Chemin du `.eml` dans l'archive ZIP.                              |
 | `sha256`            | Empreinte SHA-256 du `.eml` (absente des PDF).                    |
 
-Chaque classeur est accompagné d'une version PDF (`<compte>-<AAAAMMJJ>.pdf`,
+Chaque classeur est accompagné d'une version CSV (`<compte>-<AAAAMMJJ>.csv`,
+`<compte>-<année>-<AAAAMMJJ>.csv`), la copie de l'index destinée à durer :
+du texte brut, lisible par n'importe quel logiciel sans dépendre du format
+Excel. Mêmes colonnes et mêmes lignes que le classeur, au format
+[RFC 4180](https://www.rfc-editor.org/rfc/rfc4180), à part le séparateur :
+
+- encodage UTF-8 avec BOM (marque en tête de fichier qui permet à Excel de
+  reconnaître l'UTF-8), fins de ligne CRLF, ligne d'en-tête ;
+- séparateur point-virgule (`;`, celui qu'attend un Excel réglé en
+  français) ; une valeur contenant un point-virgule, un guillemet ou un
+  saut de ligne est entourée de guillemets doubles (`"`), les guillemets
+  qu'elle contient étant doublés (`""`) ;
+- dates au format ISO 8601 `AAAA-MM-JJ HH:MM:SS` (vide si inconnue), nombres
+  sans séparateur de milliers ;
+- aucune valeur n'est coupée (une cellule Excel s'arrête à 32 767 caractères).
+
+Un Excel réglé en français l'ouvre directement par un double-clic. Avec
+d'autres réglages régionaux, passer par *Données > À partir d'un fichier
+texte/CSV* (origine UTF-8, délimiteur point-virgule). Excel peut alors
+interpréter certaines valeurs (dates, longs nombres) : le fichier, lui,
+garde le texte exact.
+
+Chaque classeur est aussi accompagné d'une version PDF (`<compte>-<AAAAMMJJ>.pdf`,
 `<compte>-<année>-<AAAAMMJJ>.pdf`) : mêmes colonnes et mêmes lignes, une ligne par
 message sur des pages A3 paysage, avec l'en-tête répété sur chaque page et la
 numérotation des pages. Une valeur trop longue pour sa colonne y est coupée
@@ -215,7 +242,7 @@ traitement. L'identifiant de l'instrument de recherche (`eadid`) est
 Départementales d'Ille-et-Vilaine, `FRAD035` (`mainagencycode`).
 
 Les messages eux-mêmes ne sont pas décrits un à un dans l'instrument de
-recherche : leur détail est dans les index XLSX et PDF.
+recherche : leur détail est dans les index CSV, XLSX et PDF.
 
 ### Format d'entrée attendu pour les archives
 

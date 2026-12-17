@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import hashlib
 import io
@@ -256,10 +257,11 @@ def test_process(tmp_path: Path) -> None:
     base = out / "paubry-20261217"
     names = sorted(p.name for p in base.iterdir())
     assert names == sorted([
-        "paubry-20261217.log", "paubry-20261217.sha256", "paubry-20261217.xlsx", "paubry-20261217.pdf",
+        "paubry-20261217.log", "paubry-20261217.sha256", "paubry-20261217.csv",
+        "paubry-20261217.xlsx", "paubry-20261217.pdf",
         "paubry-20261217.xml",
         *(f"paubry-{y}-20261217.{ext}" for y in ("2019", "2025", "unknown")
-          for ext in ("xlsx", "pdf", "zip")),
+          for ext in ("csv", "xlsx", "pdf", "zip")),
     ])
     assert not (tmp_path / "tmp" / "paubry").exists()
 
@@ -276,6 +278,16 @@ def test_process(tmp_path: Path) -> None:
     assert row["duplicate_of"] == "paubry-2019-20261217.zip/2019/INBOX/20191120-191003_Un.eml"
     with zipfile.ZipFile(base / "paubry-2019-20261217.zip") as zf:
         assert row["sha256"] == hashlib.sha256(zf.read(row["output_file"])).hexdigest()
+
+    # the CSV holds the same rows as the workbook, as text
+    with (base / "paubry-20261217.csv").open(encoding="utf-8-sig", newline="") as fh:
+        csv_rows = list(csv.reader(fh, delimiter=";"))
+    assert tuple(csv_rows[0]) == header
+    assert [
+        ["" if v is None else f"{v:%Y-%m-%d %H:%M:%S}" if isinstance(v, dt.datetime) else str(v)
+         for v in r]
+        for r in data
+    ] == csv_rows[1:]
 
     log = (base / "paubry-20261217.log").read_text(encoding="utf-8")
     assert "Message sans date : INBOX | Sans date" in log
@@ -430,3 +442,23 @@ def test_process_keeps_other_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     main.process("paubry", archives, tmp_path / "tmp", out, None)  # next day: kept
     assert sorted(p.name for p in out.iterdir()) == ["paubry-20261217", "paubry-20261218"]
     assert main.check_outputs(out) == 0
+
+
+def test_csv_table_rfc4180(tmp_path: Path) -> None:
+    path = tmp_path / "index.csv"
+    table = main._CsvTable(path, [("subject", 80, "text"), ("date", 22, "date"),
+                                  ("size", 12, "int")])
+    tricky = 'Réunion; "urgent", suite\nfin' + "x" * 40000  # longer than an Excel cell
+    table.append([tricky, dt.datetime(2025, 3, 4, 5, 6, 7), 1234])  # noqa: DTZ001
+    table.append(["", None, 0])
+    table.close()
+
+    data = path.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbfsubject;date;size\r\n")  # BOM, header
+    assert '"Réunion; ""urgent"", suite\nfin'.encode() in data
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        assert list(csv.reader(fh, delimiter=";")) == [
+            ["subject", "date", "size"],
+            [tricky, "2025-03-04 05:06:07", "1234"],
+            ["", "", "0"],
+        ]
