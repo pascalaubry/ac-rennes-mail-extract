@@ -223,7 +223,9 @@ L'instrument de recherche `<compte>-<AAAAMMJJ>.xml` décrit la boîte au format
 [EAD 2002](https://www.loc.gov/ead/) (Encoded Archival Description, schéma
 XML `urn:isbn:1-931666-22-9`), importable dans les logiciels d'archives :
 
-- le **fonds** (`archdesc level="fonds"`) : la boîte `<compte>`, ses dates
+- le **fonds** (`archdesc level="fonds"`) : la boîte, identifiée par
+  `<compte>-<AAAAMMJJ>` (`unitid`) et intitulée « Messagerie électronique
+  `<adresse>` » (`unittitle`, la même adresse que dans le titre), ses dates
   extrêmes, son volume (nombre de messages, taille), le service qui la
   conserve (`repository` : Archives Départementales d'Ille-et-Vilaine), l'origine du
   traitement (archive, version du programme, années traitées) et les index ;

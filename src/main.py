@@ -1105,7 +1105,8 @@ def write_ead(path: Path, ident: str, base: str, address: str, day: str,
     ET.register_namespace("xlink", XLINK_NS)
     ET.register_namespace("xsi", XSI_NS)
     today = dt.datetime.now().astimezone().date()
-    title = f"Messagerie électronique du compte {base}"
+    mailbox = address or base  # the account's name if no address was found
+    title = f"Messagerie électronique {mailbox}"
     trees = {year: folder_tree(years[year]) for year in sorted(years)}
     total = FolderStats()
     for tree in trees.values():
@@ -1127,11 +1128,11 @@ def write_ead(path: Path, ident: str, base: str, address: str, day: str,
     _ead(language, "language", "français", langcode="fre", scriptcode="Latn").tail = "."
 
     archdesc = _ead(ead, "archdesc", level="fonds")
-    did = _ead_did(archdesc, title, total, base)
+    did = _ead_did(archdesc, title, total, f"{base}-{day}")
     _ead(did, "origination", f"Compte de messagerie {base}", label="producteur")
     _ead(_ead(did, "repository"), "corpname", EAD_REPOSITORY)
     _ead(_ead(archdesc, "scopecontent"), "p",
-         f"Messages électroniques de la boîte aux lettres {base}, au format EML "
+         f"Messages électroniques de la boîte aux lettres {mailbox}, au format EML "
          "(RFC 5322), avec leurs pièces jointes.")
     _ead(_ead(archdesc, "arrangement"), "p",
          "Classement par année (une archive ZIP par année), puis selon la hiérarchie "
@@ -1142,7 +1143,8 @@ def write_ead(path: Path, ident: str, base: str, address: str, day: str,
     process_info = _ead(archdesc, "processinfo")
     _ead(process_info, "p",
          f"Extraction de l'archive {archive} par {APP_NAME} {APP_VERSION} le "
-         f"{french_date(today)}. Années traitées : {scope_label or 'toutes'}.")
+         f"{french_date(today)}.")
+    _ead(process_info, "p", f"Années traitées : {scope_label or 'toutes'}.")
     for note in notes:
         _ead(process_info, "p", note)
 
@@ -1412,8 +1414,8 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         print("Vérification des archives ZIP...")
         problems = verify_zips([zips[y].path for y in sorted(zips)])
     print("Écriture de l'instrument de recherche EAD...")
-    ead_notes = [(f"Journal du traitement et des anomalies : {name}.log ; empreintes "
-                  f"SHA-256 de chaque fichier : {name}.sha256.")]
+    ead_notes = [f"Journal du traitement et des anomalies : {name}.log.",
+                 f"Empreintes SHA-256 de chaque fichier : {name}.sha256."]
     if hit_limit:
         ead_notes.append(f"Traitement partiel : arrêt après {thousands(total)} messages.")
     address = recipients.most_common(1)[0][0] if recipients else ""

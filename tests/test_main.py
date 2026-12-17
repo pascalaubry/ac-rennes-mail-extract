@@ -321,6 +321,17 @@ def test_process_writes_an_ead_finding_aid(tmp_path: Path) -> None:
     fonds = root.find("archdesc", EAD)
     assert fonds is not None
     assert fonds.get("level") == "fonds"
+    assert fonds.findtext("did/unitid", namespaces=EAD) == "paubry-20261217"
+    assert [p.text for p in fonds.findall("processinfo/p", EAD)][1:] == [
+        "Années traitées : test.",
+        "Journal du traitement et des anomalies : paubry-20261217.log.",
+        "Empreintes SHA-256 de chaque fichier : paubry-20261217.sha256.",
+    ]
+    assert fonds.findtext("did/unittitle", namespaces=EAD) == "Messagerie électronique paubry@ac-rennes.fr"
+    assert fonds.findtext("scopecontent/p", namespaces=EAD) == (
+        "Messages électroniques de la boîte aux lettres paubry@ac-rennes.fr, au format EML "
+        "(RFC 5322), avec leurs pièces jointes."
+    )
     assert fonds.findtext("did/repository/corpname", namespaces=EAD) == "Archives Départementales d'Ille-et-Vilaine"
     assert fonds.findtext("did/physdesc/extent[@unit='messages']", namespaces=EAD) == "4 message(s)"
     unitdate = fonds.find("did/unitdate", EAD)
