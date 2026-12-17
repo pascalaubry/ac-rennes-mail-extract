@@ -1,5 +1,9 @@
 # ac-rennes-mail-extract changelog
 
+## Version 1.2.1 (2026-12-17)
+
+- Date du traitement ajoutée à la fin du nom du dossier de sortie et de tous ses fichiers (`<compte>-AAAAMMJJ`)
+
 ## Version 1.2.0 (2026-12-16)
 
 - Écriture des messages directement dans les archives ZIP annuelles (plus de fichiers `.eml` intermédiaires sur le disque)
