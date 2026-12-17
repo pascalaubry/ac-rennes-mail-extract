@@ -882,7 +882,8 @@ def verify_zips(paths: list[Path]) -> list[str]:
     for path in paths:
         with zipfile.ZipFile(path) as zf:
             infos.append((path, zf.infolist()))
-    bar = ProgressBar(sum(i.file_size for _, entries in infos for i in entries))
+    bar = ProgressBar(sum(i.file_size for _, entries in infos for i in entries),
+                      show_count=False)
     problems: list[str] = []
     for path, entries in infos:
         bar.update(label=f"vérification {path.name}", force=True)
@@ -912,7 +913,7 @@ def write_checksums(directory: Path, sums_path: Path) -> None:
     the ``sha256sum`` format (``<hash> *<name>``), checkable with
     ``sha256sum -c`` or compared with PowerShell's ``Get-FileHash``."""
     files = sorted(f for f in directory.iterdir() if f.is_file() and f != sums_path)
-    bar = ProgressBar(sum(f.stat().st_size for f in files))
+    bar = ProgressBar(sum(f.stat().st_size for f in files), show_count=False)
     lines: list[str] = []
     for f in files:
         bar.update(label=f"empreinte {f.name}", force=True)
@@ -948,7 +949,8 @@ def check_outputs(output_dir: Path) -> int:
                 expected[name] = digest.lower()
         present = {f.name for f in account.iterdir() if f.is_file() and f != sums_path}
         listed = sorted(n for n in expected if n in present)
-        bar = ProgressBar(sum((account / n).stat().st_size for n in listed))
+        bar = ProgressBar(sum((account / n).stat().st_size for n in listed),
+                          show_count=False)
         problems: list[str] = []
         for name in listed:
             bar.update(label=f"{account.name}/{name}", force=True)

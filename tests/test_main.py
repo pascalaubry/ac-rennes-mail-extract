@@ -473,3 +473,15 @@ def test_csv_table_rfc4180(tmp_path: Path) -> None:
             [tricky, "2025-03-04 05:06:07", "1234"],
             ["", "", "0"],
         ]
+
+
+def test_file_bars_show_no_message_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Checking the zips and hashing the files count bytes, not messages."""
+    (tmp_path / "a.txt").write_bytes(b"x" * 10)
+    main.write_checksums(tmp_path, tmp_path / "a.sha256")
+    err = capsys.readouterr().err
+    assert "empreinte a.txt" in err
+    assert "msg" not in err
+    bar = main.ProgressBar(10)  # the main bar keeps its message count
+    bar.update(add=10, msgs_add=1, force=True)
+    assert "1 msg" in capsys.readouterr().err
