@@ -53,13 +53,16 @@ du ZIP par année, messages sans date, messages ignorés, doublons, noms de
 fichiers raccourcis et nombre d'anomalies.
 `Ctrl-C` interrompt proprement le traitement.
 
-> Relancer le traitement **efface** d'abord `tmp/<compte>/` et `output/<compte>/`
-> puis recommence de zéro (`<compte>` = nom de l'archive sans extension).
+> Tous les noms produits dans `output/` se terminent par la date du traitement
+> (`-<AAAAMMJJ>`) : un traitement d'un autre jour ne remplace donc pas les
+> sorties précédentes, qui restent à côté. Relancer le traitement **le même
+> jour efface** d'abord `tmp/<compte>/` et `output/<compte>-<AAAAMMJJ>/` puis
+> recommence de zéro (`<compte>` = nom de l'archive sans extension).
 >
 > Si le traitement est interrompu (`Ctrl-C`, disque plein, erreur…), les
 > fichiers déjà écrits restent lisibles mais sont incomplets : le journal se
 > termine par « Traitement interrompu » et un fichier
-> `output/<compte>/TRAITEMENT-INCOMPLET.txt` le signale. Il suffit de relancer
+> `output/<compte>-<AAAAMMJJ>/TRAITEMENT-INCOMPLET-<AAAAMMJJ>.txt` le signale. Il suffit de relancer
 > le traitement, qui repart de zéro.
 >
 > Un seul traitement d'une même archive peut tourner à la fois : un second
@@ -87,24 +90,25 @@ ac-rennes-mail-extract-x.y.z.exe --output-dir D:\archivage\sortie --limit 10000
 
 ### Résultat produit
 
-Le résultat du programme se présente sous cette hiérarchie de dossier et fichiers.
+Le résultat du programme se présente sous cette hiérarchie de dossier et
+fichiers, où `<AAAAMMJJ>` est la date du traitement (par exemple `20261217`).
 
 ```
 output/
-└── <compte>/
-    ├── <compte>.log           ← journal : anomalies et bilan du traitement
-    ├── <compte>.sha256        ← empreintes SHA-256 de tous les fichiers ci-dessous
-    ├── <compte>.xlsx          ← index global (tous les messages)
-    ├── <compte>.pdf           ← le même index, en PDF
-    ├── <compte>-2018.xlsx     ← index de l'année 2018 uniquement
-    ├── <compte>-2018.pdf
-    ├── <compte>-2018.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
-    ├── <compte>-2019.xlsx
-    ├── <compte>-2019.pdf
-    ├── <compte>-2019.zip
-    ├── <compte>-unknown.xlsx  ← messages sans date exploitable
-    ├── <compte>-unknown.pdf
-    └── <compte>-unknown.zip
+└── <compte>-<AAAAMMJJ>/
+    ├── <compte>-<AAAAMMJJ>.log           ← journal : anomalies et bilan du traitement
+    ├── <compte>-<AAAAMMJJ>.sha256        ← empreintes SHA-256 de tous les fichiers ci-dessous
+    ├── <compte>-<AAAAMMJJ>.xlsx          ← index global (tous les messages)
+    ├── <compte>-<AAAAMMJJ>.pdf           ← le même index, en PDF
+    ├── <compte>-2018-<AAAAMMJJ>.xlsx     ← index de l'année 2018 uniquement
+    ├── <compte>-2018-<AAAAMMJJ>.pdf
+    ├── <compte>-2018-<AAAAMMJJ>.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
+    ├── <compte>-2019-<AAAAMMJJ>.xlsx
+    ├── <compte>-2019-<AAAAMMJJ>.pdf
+    ├── <compte>-2019-<AAAAMMJJ>.zip
+    ├── <compte>-unknown-<AAAAMMJJ>.xlsx  ← messages sans date exploitable
+    ├── <compte>-unknown-<AAAAMMJJ>.pdf
+    └── <compte>-unknown-<AAAAMMJJ>.zip
 ```
 
 Les fichiers des archives par année sont organisés de la manière suivante :
@@ -126,7 +130,7 @@ Pour rester utilisables sous Windows :
 
 En fin de traitement, chaque archive ZIP est relue en entier pour vérifier
 son intégrité (le résultat figure dans le bilan, et le programme se termine
-en erreur si une archive est défectueuse). Le fichier `<compte>.sha256` donne
+en erreur si une archive est défectueuse). Le fichier `<compte>-<AAAAMMJJ>.sha256` donne
 ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, XLSX, PDF, journal),
 au format de `sha256sum`. Pour vérifier plus tard que les fichiers n'ont pas
 été modifiés :
@@ -137,29 +141,29 @@ ac-rennes-mail-extract-x.y.z.exe --check
 
 contrôle tous les comptes du dossier de sortie (`--output-dir` pour en
 désigner un autre) et signale, pour chacun, les fichiers modifiés, absents ou
-non répertoriés, ainsi que les comptes sans fichier `<compte>.sha256`
+non répertoriés, ainsi que les comptes sans fichier `<compte>-<AAAAMMJJ>.sha256`
 (traitement interrompu). Le programme se termine en erreur si un compte n'est
 pas intact. Sans le programme, sous Windows :
 
 ```
-Get-FileHash -Algorithm SHA256 <compte>-2019.zip
+Get-FileHash -Algorithm SHA256 <compte>-2019-<AAAAMMJJ>.zip
 ```
 
-et comparer avec la ligne correspondante de `<compte>.sha256` (ou
-`sha256sum -c <compte>.sha256` sous Linux ou Git Bash). Une copie de
-`<compte>.sha256` conservée ailleurs protège aussi contre la modification
+et comparer avec la ligne correspondante de `<compte>-<AAAAMMJJ>.sha256` (ou
+`sha256sum -c <compte>-<AAAAMMJJ>.sha256` sous Linux ou Git Bash). Une copie de
+`<compte>-<AAAAMMJJ>.sha256` conservée ailleurs protège aussi contre la modification
 simultanée d'un fichier et de son empreinte. L'empreinte de
 chaque message (colonne `sha256` des classeurs) permet le même contrôle pour
 un `.eml` extrait d'une archive.
 
-Le journal `<compte>.log` (texte UTF-8, chemins relatifs au dossier du
+Le journal `<compte>-<AAAAMMJJ>.log` (texte UTF-8, chemins relatifs au dossier du
 programme) indique la version du programme,
 l'archive, les années traitées, puis les anomalies rencontrées (messages sans
 date, dossiers renommés pour Windows, fichiers de l'archive qui ne sont pas
 au format mbox) et le bilan final.
 
-Le classeur global `output\<compte>\<compte>.xlsx` et les classeurs annuels
-`output\<compte>\<compte>-<année>.xlsx` (une feuille, ligne d'en-tête figée)
+Le classeur global `<compte>-<AAAAMMJJ>.xlsx` et les classeurs annuels
+`<compte>-<année>-<AAAAMMJJ>.xlsx` (une feuille, ligne d'en-tête figée)
 s'ouvrent directement dans Excel (ligne d'en-tête avec filtres) et contiennent une ligne par message. Les
 classeurs annuels ont exactement les mêmes colonnes que l'index global, filtrées
 sur l'année.
@@ -180,8 +184,8 @@ sur l'année.
 | `output_file`       | Chemin du `.eml` dans l'archive ZIP.                              |
 | `sha256`            | Empreinte SHA-256 du `.eml` (absente des PDF).                    |
 
-Chaque classeur est accompagné d'une version PDF (`<compte>.pdf`,
-`<compte>-<année>.pdf`) : mêmes colonnes et mêmes lignes, une ligne par
+Chaque classeur est accompagné d'une version PDF (`<compte>-<AAAAMMJJ>.pdf`,
+`<compte>-<année>-<AAAAMMJJ>.pdf`) : mêmes colonnes et mêmes lignes, une ligne par
 message sur des pages A3 paysage, avec l'en-tête répété sur chaque page et la
 numérotation des pages. Une valeur trop longue pour sa colonne y est coupée
 et se termine par « … » ; le classeur Excel la garde en entier. La police

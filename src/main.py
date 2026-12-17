@@ -16,13 +16,13 @@ The script:
 3. every mbox member (folder files *and* the non-empty ``<Name>.msg`` files) is
    parsed message by message, reading each one's ``Date:`` and ``Subject:``;
 4. writes each message as an ``.eml`` entry straight into the zip of its year,
-   ``output/<base>/<base>-<year>.zip``, at
+   ``output/<base>-<date>/<base>-<year>-<date>.zip`` (``<date>`` being the
+   run's date, ``YYYYMMDD``, which ends every output name), at
    ``<year>/<mail folder hierarchy>/<YYYYMMDD-HHMMSS>_<subject>.eml`` (the
    ``.eml`` files never exist on disk), and appends a row both to the global
-   ``output/<base>/<base>.xlsx`` and to a per-year
-   ``output/<base>/<base>-<year>.xlsx`` (same columns), each index also being
-   written as a PDF beside it (``<base>.pdf``, ``<base>-<year>.pdf``);
-5. records the anomalies met and a final summary in ``output/<base>/<base>.log``
+   ``<base>-<date>.xlsx`` and to a per-year ``<base>-<year>-<date>.xlsx``
+   (same columns), each index also being written as a PDF beside it;
+5. records the anomalies met and a final summary in ``<base>-<date>.log``
    (the summary is also shown on the console).
 
 Python 3.14. Third-party dependencies: ``packaging``, ``XlsxWriter``, ``fpdf2``.
@@ -377,7 +377,7 @@ class AlreadyRunning(Exception):
 @contextlib.contextmanager
 def single_run(lock_path: Path, base: str) -> Generator[None]:
     """Hold an exclusive lock on ``lock_path`` while processing ``base``, so that
-    a second run cannot wipe the ``tmp/<base>`` and ``output/<base>`` of the
+    a second run cannot wipe the ``tmp/<base>`` and ``output/<base>-<date>`` of the
     first one. The lock belongs to the process: the system releases it if the
     program stops in any way, so a crash never leaves a stale lock behind."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -419,7 +419,7 @@ def zip_date_time(when: dt.datetime | None) -> tuple[int, int, int, int, int, in
 
 
 class YearArchive:
-    """The ``<base>-<year>.zip`` of one year, filled message by message: each
+    """The ``<base>-<year>-<date>.zip`` of one year, filled message by message: each
     ``.eml`` goes straight into the zip and never exists as a file on disk."""
 
     def __init__(self, path: Path, year: str) -> None:
@@ -895,7 +895,8 @@ def check_outputs(output_dir: Path) -> int:
         sums_path = account / f"{account.name}.sha256"
         if not sums_path.is_file():
             print(f"\n{account.name} : ÉCHEC, pas de fichier {sums_path.name}"
-                  + (" (traitement interrompu)" if (account / INCOMPLETE_MARKER).exists() else ""))
+                  + (" (traitement interrompu)"
+                     if any(account.glob(f"{INCOMPLETE_MARKER}*.txt")) else ""))
             failed += 1
             continue
         expected: dict[str, str] = {}
@@ -925,11 +926,17 @@ def check_outputs(output_dir: Path) -> int:
     return 1 if failed else 0
 
 
-INCOMPLETE_MARKER = "TRAITEMENT-INCOMPLET.txt"
+INCOMPLETE_MARKER = "TRAITEMENT-INCOMPLET"  # + "-YYYYMMDD.txt"
+
+
+def run_date() -> str:
+    """The run's date, ``YYYYMMDD`` (local time), suffixed to every folder and
+    file name of the output: runs of different days are kept side by side."""
+    return dt.datetime.now().astimezone().strftime("%Y%m%d")
 
 
 @contextlib.contextmanager
-def interruption_marker(base_dir: Path, log_path: Path) -> Generator[None]:
+def interruption_marker(marker: Path, log_path: Path) -> Generator[None]:
     """If the block stops on any exception (Ctrl-C, disk full, crash...),
     record in the journal, and in a marker file beside the outputs, that the
     zips and indexes written so far are valid files but do not hold the
@@ -945,9 +952,8 @@ def interruption_marker(base_dir: Path, log_path: Path) -> Generator[None]:
         with contextlib.suppress(OSError):
             with log_path.open("a", encoding="utf-8", newline="\r\n") as log:
                 log.write("\n" + text)
-            (base_dir / INCOMPLETE_MARKER).write_text(text, encoding="utf-8",
-                                                      newline="\r\n")
-        print(f"\n{text}Voir {base_dir / INCOMPLETE_MARKER}", file=sys.stderr)
+            marker.write_text(text, encoding="utf-8", newline="\r\n")
+        print(f"\n{text}Voir {marker}", file=sys.stderr)
         raise
 
 
@@ -1007,15 +1013,17 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
         rmtree_interactive(extract_root)
     extract_root.mkdir(parents=True, exist_ok=True)
 
-    base_dir = output_dir / base
-    if base_dir.exists():
+    day = run_date()
+    name = f"{base}-{day}"  # the run's folder, journal, global index, checksums
+    base_dir = output_dir / name
+    if base_dir.exists():  # an earlier run of the same day; other days are kept
         print(f"Nettoyage des sorties précédentes : {base_dir}")
         rmtree_interactive(base_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
 
     mode: Literal["r|", "r|gz"] = "r|" if archive.suffix == ".tar" else "r|gz"
     bar = ProgressBar(archive.stat().st_size)  # measured against compressed size
-    report = Report(base_dir / f"{base}.log", bar)
+    report = Report(base_dir / f"{name}.log", bar)
     report.write(f"{APP_NAME} {APP_VERSION}")
     report.write(f"Début : {dt.datetime.now().astimezone():%Y-%m-%d %H:%M:%S}")
     report.write(f"Archive : {relative_path(archive)} ({human_bytes(archive.stat().st_size)})")
@@ -1040,9 +1048,10 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
 
     # marks the outputs as partial if the run stops, once the ExitStack has
     # closed the zips and indexes
-    with interruption_marker(base_dir, report.path), contextlib.ExitStack() as outputs:
+    marker = base_dir / f"{INCOMPLETE_MARKER}-{day}.txt"
+    with interruption_marker(marker, report.path), contextlib.ExitStack() as outputs:
         outputs.callback(report.close)  # also on error; the summary reopens it
-        index = IndexTables(base_dir, base)
+        index = IndexTables(base_dir, name)
         outputs.callback(index.close)
 
         with archive.open("rb") as raw:
@@ -1101,10 +1110,10 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
 
                         yzip = zips.get(year)
                         if yzip is None:
-                            yzip = YearArchive(base_dir / f"{base}-{year}.zip", year)
+                            yzip = YearArchive(base_dir / f"{base}-{year}-{day}.zip", year)
                             zips[year] = yzip
                             outputs.callback(yzip.close)
-                            table = IndexTables(base_dir, f"{base}-{year}")
+                            table = IndexTables(base_dir, f"{base}-{year}-{day}")
                             tables[year] = table
                             outputs.callback(table.close)
                         arcname = yzip.add(folder_posix, stamp, meta.subject, msg, when)
@@ -1186,9 +1195,9 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                 show(f"    {problem}")
         elif zips:
             show("  Vérification des ZIP : OK")
-        show(f"  Empreintes SHA-256 : {base}.sha256")
+        show(f"  Empreintes SHA-256 : {name}.sha256")
     print("Calcul des empreintes SHA-256...")
-    sums_path = base_dir / f"{base}.sha256"
+    sums_path = base_dir / f"{name}.sha256"
     write_checksums(base_dir, sums_path)
     print(f"Journal : {report.path}")
     print(f"Empreintes : {sums_path}")

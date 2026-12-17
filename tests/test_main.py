@@ -234,6 +234,12 @@ def make_archive(path: Path) -> None:
             tar.addfile(info, io.BytesIO(data))
 
 
+@pytest.fixture(autouse=True)
+def fixed_run_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every output name ends with the run's date: make it predictable."""
+    monkeypatch.setattr(main, "run_date", lambda: "20261217")
+
+
 def test_process(tmp_path: Path) -> None:
     archives = tmp_path / "archives"
     archives.mkdir()
@@ -244,36 +250,36 @@ def test_process(tmp_path: Path) -> None:
                         None, 2025, "test")
 
     assert code == 0
-    base = out / "paubry"
+    base = out / "paubry-20261217"
     names = sorted(p.name for p in base.iterdir())
     assert names == sorted([
-        "paubry.log", "paubry.sha256", "paubry.xlsx", "paubry.pdf",
-        *(f"paubry-{y}.{ext}" for y in ("2019", "2025", "unknown")
+        "paubry-20261217.log", "paubry-20261217.sha256", "paubry-20261217.xlsx", "paubry-20261217.pdf",
+        *(f"paubry-{y}-20261217.{ext}" for y in ("2019", "2025", "unknown")
           for ext in ("xlsx", "pdf", "zip")),
     ])
     assert not (tmp_path / "tmp" / "paubry").exists()
 
-    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:
+    with zipfile.ZipFile(base / "paubry-2019-20261217.zip") as zf:
         assert sorted(zf.namelist()) == [
             "2019/INBOX/20191120-191003_Un.eml",
             "2019/JRES/Conf/20191120-191003_Copie.eml",
         ]
 
-    rows = list(openpyxl.load_workbook(base / "paubry.xlsx").active.iter_rows(values_only=True))
+    rows = list(openpyxl.load_workbook(base / "paubry-20261217.xlsx").active.iter_rows(values_only=True))
     header, data = rows[0], rows[1:]
     assert len(data) == 4
     row = dict(zip(header, data[-1], strict=True))  # the copy, read last
-    assert row["duplicate_of"] == "paubry-2019.zip/2019/INBOX/20191120-191003_Un.eml"
-    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:
+    assert row["duplicate_of"] == "paubry-2019-20261217.zip/2019/INBOX/20191120-191003_Un.eml"
+    with zipfile.ZipFile(base / "paubry-2019-20261217.zip") as zf:
         assert row["sha256"] == hashlib.sha256(zf.read(row["output_file"])).hexdigest()
 
-    log = (base / "paubry.log").read_text(encoding="utf-8")
+    log = (base / "paubry-20261217.log").read_text(encoding="utf-8")
     assert "Message sans date : INBOX | Sans date" in log
     assert "Fichier ignoré (pas au format mbox)" in log
     assert "Vérification des ZIP : OK" in log
     assert str(tmp_path) not in log  # relative paths only
 
-    for line in (base / "paubry.sha256").read_text(encoding="utf-8").splitlines():
+    for line in (base / "paubry-20261217.sha256").read_text(encoding="utf-8").splitlines():
         digest, name = line.split(" *")
         assert hashlib.sha256((base / name).read_bytes()).hexdigest() == digest
 
@@ -296,11 +302,11 @@ def test_process_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(KeyboardInterrupt):
         main.process("paubry", archives, tmp_path / "tmp", tmp_path / "output", None)
 
-    base = tmp_path / "output" / "paubry"
-    assert "arrêt demandé (Ctrl-C)" in (base / main.INCOMPLETE_MARKER).read_text(encoding="utf-8")
-    assert "Traitement interrompu" in (base / "paubry.log").read_text(encoding="utf-8")
-    assert not (base / "paubry.sha256").exists()
-    with zipfile.ZipFile(base / "paubry-2019.zip") as zf:  # closed properly: readable
+    base = tmp_path / "output" / "paubry-20261217"
+    assert "arrêt demandé (Ctrl-C)" in (base / "TRAITEMENT-INCOMPLET-20261217.txt").read_text(encoding="utf-8")
+    assert "Traitement interrompu" in (base / "paubry-20261217.log").read_text(encoding="utf-8")
+    assert not (base / "paubry-20261217.sha256").exists()
+    with zipfile.ZipFile(base / "paubry-2019-20261217.zip") as zf:  # closed properly: readable
         assert zf.namelist() == ["2019/INBOX/20191120-191003_Un.eml"]
 
 
@@ -309,7 +315,7 @@ def test_process_limit(tmp_path: Path) -> None:
     archives.mkdir()
     make_archive(archives / "paubry.tgz")
     main.process("paubry", archives, tmp_path / "tmp", tmp_path / "output", 1)
-    log = (tmp_path / "output" / "paubry" / "paubry.log").read_text(encoding="utf-8")
+    log = (tmp_path / "output" / "paubry-20261217" / "paubry-20261217.log").read_text(encoding="utf-8")
     anomalies, summary = log.split("Terminé en")
     assert "Limite atteinte" not in anomalies  # not an anomaly
     assert "Limite atteinte : 1 messages (traitement partiel)" in summary
@@ -322,16 +328,31 @@ def test_check_outputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> No
     out = tmp_path / "output"
     main.process("paubry", archives, tmp_path / "tmp", out, None)
     assert main.check_outputs(out) == 0
-    assert "paubry : OK" in capsys.readouterr().out
+    assert "paubry-20261217 : OK" in capsys.readouterr().out
 
-    base = out / "paubry"
-    (base / "paubry.log").write_text("modifié", encoding="utf-8")
-    (base / "paubry-2025.pdf").unlink()
+    base = out / "paubry-20261217"
+    (base / "paubry-20261217.log").write_text("modifié", encoding="utf-8")
+    (base / "paubry-2025-20261217.pdf").unlink()
     (base / "ajout.txt").write_text("x", encoding="utf-8")
     (out / "autre").mkdir()  # an account without a checksum file
     assert main.check_outputs(out) == 1
     report = capsys.readouterr().out
-    assert "modifié : paubry.log" in report
-    assert "absent : paubry-2025.pdf" in report
+    assert "modifié : paubry-20261217.log" in report
+    assert "absent : paubry-2025-20261217.pdf" in report
     assert "non répertorié : ajout.txt" in report
     assert "autre : ÉCHEC, pas de fichier autre.sha256" in report
+
+
+def test_process_keeps_other_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    out = tmp_path / "output"
+    main.process("paubry", archives, tmp_path / "tmp", out, None)
+    (out / "paubry-20261217" / "ajout.txt").write_text("x", encoding="utf-8")
+    main.process("paubry", archives, tmp_path / "tmp", out, None)  # same day: replaced
+    assert not (out / "paubry-20261217" / "ajout.txt").exists()
+    monkeypatch.setattr(main, "run_date", lambda: "20261218")
+    main.process("paubry", archives, tmp_path / "tmp", out, None)  # next day: kept
+    assert sorted(p.name for p in out.iterdir()) == ["paubry-20261217", "paubry-20261218"]
+    assert main.check_outputs(out) == 0
