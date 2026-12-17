@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import io
 import tarfile
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -214,9 +215,11 @@ def test_single_run_refuses_a_second_run(tmp_path: Path) -> None:
 def make_archive(path: Path) -> None:
     inbox = (
         message("Wed Nov 20 19:10:03 2019",
-                "Date: Wed, 20 Nov 2019 19:10:03 +0100\nSubject: Un\nMessage-ID: <1@x>")
+                "Date: Wed, 20 Nov 2019 19:10:03 +0100\nSubject: Un\nMessage-ID: <1@x>\n"
+                "To: Pascal <Paubry@ac-rennes.fr>, autre@ac-rennes.fr")
         + message("Mon Jan 06 08:00:00 2025",
-                  "Date: Mon, 06 Jan 2025 08:00:00 +0100\nSubject: Deux\nMessage-ID: <2@x>")
+                  "Date: Mon, 06 Jan 2025 08:00:00 +0100\nSubject: Deux\nMessage-ID: <2@x>\n"
+                  "To: paubry@ac-rennes.fr")
         + message("Mon Feb 30 10:00:00 2019", "Subject: Sans date")
     )
     copy = message("Wed Nov 20 19:10:03 2019",
@@ -254,6 +257,7 @@ def test_process(tmp_path: Path) -> None:
     names = sorted(p.name for p in base.iterdir())
     assert names == sorted([
         "paubry-20261217.log", "paubry-20261217.sha256", "paubry-20261217.xlsx", "paubry-20261217.pdf",
+        "paubry-20261217.xml",
         *(f"paubry-{y}-20261217.{ext}" for y in ("2019", "2025", "unknown")
           for ext in ("xlsx", "pdf", "zip")),
     ])
@@ -282,6 +286,76 @@ def test_process(tmp_path: Path) -> None:
     for line in (base / "paubry-20261217.sha256").read_text(encoding="utf-8").splitlines():
         digest, name = line.split(" *")
         assert hashlib.sha256((base / name).read_bytes()).hexdigest() == digest
+
+
+EAD = {"": main.EAD_NS, "xlink": main.XLINK_NS}
+
+
+def test_process_writes_an_ead_finding_aid(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    make_archive(archives / "paubry.tgz")
+    out = tmp_path / "output"
+    main.process("paubry", archives, tmp_path / "tmp", out, None, None, 2025, "test")
+
+    root = ET.parse(out / "paubry-20261217" / "paubry-20261217.xml").getroot()
+    assert root.tag == f"{{{main.EAD_NS}}}ead"
+    eadid = root.find("eadheader/eadid", EAD)
+    assert eadid is not None
+    assert (eadid.text, eadid.get("mainagencycode")) == ("ac-rennes-mail-paubry-20261217", "FRAD035")
+    assert root.findtext("eadheader/filedesc/titlestmt/titleproper", namespaces=EAD) == (
+        "Messagerie électronique paubry@ac-rennes.fr 2019-2025 20261217"
+    )
+    fonds = root.find("archdesc", EAD)
+    assert fonds is not None
+    assert fonds.get("level") == "fonds"
+    assert fonds.findtext("did/repository/corpname", namespaces=EAD) == "Archives Départementales d'Ille-et-Vilaine"
+    assert fonds.findtext("did/physdesc/extent[@unit='messages']", namespaces=EAD) == "4 message(s)"
+    unitdate = fonds.find("did/unitdate", EAD)
+    assert unitdate is not None
+    assert unitdate.get("normal") == "2019-11-20/2025-01-06"
+
+    series = fonds.findall("dsc/c", EAD)
+    assert [c.findtext("did/unittitle", namespaces=EAD) for c in series] == [
+        "Année 2019", "Année 2025", "Messages sans date",
+    ]
+    y2019 = series[0]
+    assert y2019.get("level") == "series"
+    dao = y2019.find("did/dao", EAD)
+    assert dao is not None
+    assert dao.get(f"{{{main.XLINK_NS}}}href") == "paubry-2019-20261217.zip"
+    assert y2019.findtext("did/physdesc/extent[@unit='messages']", namespaces=EAD) == "2 message(s)"
+    # the folders, nested as in the mailbox
+    folders = y2019.findall("c", EAD)
+    assert [c.findtext("did/unittitle", namespaces=EAD) for c in folders] == ["INBOX", "JRES"]
+    conf = folders[1].find("c", EAD)
+    assert conf is not None
+    assert conf.get("level") == "file"
+    assert conf.findtext("did/unittitle", namespaces=EAD) == "Conf"
+    assert conf.findtext("did/physloc", namespaces=EAD) == "paubry-2019-20261217.zip : 2019/JRES/Conf/"
+    # JRES has no message of its own: its extent is that of Conf
+    assert folders[1].findtext("did/physdesc/extent[@unit='messages']", namespaces=EAD) == "1 message(s)"
+    assert series[2].find("did/unitdate", EAD) is None  # no date
+
+
+def test_folder_tree_and_tree_stats() -> None:
+    inbox = main.FolderStats()
+    inbox.add(10, dt.date(2019, 3, 1))
+    conf = main.FolderStats()
+    conf.add(5, dt.date(2019, 1, 2))
+    conf.add(5, None)
+    tree = main.folder_tree({".": main.FolderStats(), "INBOX": inbox, "JRES/Conf": conf})
+    assert sorted(tree) == ["", "INBOX", "JRES"]
+    total = main.tree_stats(tree)
+    assert (total.count, total.size, total.first, total.last) == (
+        3, 20, dt.date(2019, 1, 2), dt.date(2019, 3, 1),
+    )
+    assert main.ead_title("a@b.fr", total, "20261217") == (
+        "Messagerie électronique a@b.fr 2019 20261217"
+    )
+    assert main.ead_title("", main.FolderStats(), "20261217") == "Messagerie électronique 20261217"
+    assert main.french_date(dt.date(2019, 3, 1)) == "1er mars 2019"
+    assert main.french_date(dt.date(2019, 12, 25)) == "25 décembre 2019"
 
 
 def test_process_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

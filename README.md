@@ -100,6 +100,7 @@ output/
     ├── <compte>-<AAAAMMJJ>.sha256        ← empreintes SHA-256 de tous les fichiers ci-dessous
     ├── <compte>-<AAAAMMJJ>.xlsx          ← index global (tous les messages)
     ├── <compte>-<AAAAMMJJ>.pdf           ← le même index, en PDF
+    ├── <compte>-<AAAAMMJJ>.xml           ← instrument de recherche EAD 2002
     ├── <compte>-2018-<AAAAMMJJ>.xlsx     ← index de l'année 2018 uniquement
     ├── <compte>-2018-<AAAAMMJJ>.pdf
     ├── <compte>-2018-<AAAAMMJJ>.zip      ← contient 2018/<hiérarchie de dossiers>/*.eml
@@ -132,7 +133,7 @@ En fin de traitement, chaque archive ZIP est relue en entier pour vérifier
 son intégrité (le résultat figure dans le bilan, et le programme se termine
 en erreur si une archive est défectueuse). Le fichier `<compte>-<AAAAMMJJ>.sha256` donne
 ensuite l'empreinte SHA-256 de chaque fichier produit (ZIP, XLSX, PDF, journal),
-au format de `sha256sum`. Pour vérifier plus tard que les fichiers n'ont pas
+au format de `sha256sum` (instrument de recherche EAD compris). Pour vérifier plus tard que les fichiers n'ont pas
 été modifiés :
 
 ```
@@ -190,6 +191,31 @@ message sur des pages A3 paysage, avec l'en-tête répété sur chaque page et l
 numérotation des pages. Une valeur trop longue pour sa colonne y est coupée
 et se termine par « … » ; le classeur Excel la garde en entier. La police
 Arial de Windows est utilisée (Segoe UI Symbol pour les symboles).
+
+L'instrument de recherche `<compte>-<AAAAMMJJ>.xml` décrit la boîte au format
+[EAD 2002](https://www.loc.gov/ead/) (Encoded Archival Description, schéma
+XML `urn:isbn:1-931666-22-9`), importable dans les logiciels d'archives :
+
+- le **fonds** (`archdesc level="fonds"`) : la boîte `<compte>`, ses dates
+  extrêmes, son volume (nombre de messages, taille), le service qui la
+  conserve (`repository` : Archives Départementales d'Ille-et-Vilaine), l'origine du
+  traitement (archive, version du programme, années traitées) et les index ;
+- une **série** par année (`c level="series"`, plus « Messages sans date ») :
+  ses dates, son volume, son archive ZIP (`dao`) et ses index ;
+- un **dossier** par dossier de messagerie (`c level="file"`), imbriqués
+  comme dans la messagerie, avec leurs dates, leur volume (sous-dossiers
+  compris) et leur emplacement dans le ZIP (`physloc`).
+
+Son titre (`titleproper`) est « Messagerie électronique `<adresse>`
+`<années>` `<AAAAMMJJ>` » : l'adresse est celle qui revient le plus souvent
+dans le champ `To` des messages, les années vont de la première à la
+dernière (`2018-2025`, ou une seule année) et la date est celle du
+traitement. L'identifiant de l'instrument de recherche (`eadid`) est
+`ac-rennes-mail-<compte>-<AAAAMMJJ>` ; il porte le code ISIL des Archives
+Départementales d'Ille-et-Vilaine, `FRAD035` (`mainagencycode`).
+
+Les messages eux-mêmes ne sont pas décrits un à un dans l'instrument de
+recherche : leur détail est dans les index XLSX et PDF.
 
 ### Format d'entrée attendu pour les archives
 

@@ -22,7 +22,9 @@ The script:
    ``.eml`` files never exist on disk), and appends a row both to the global
    ``<base>-<date>.xlsx`` and to a per-year ``<base>-<year>-<date>.xlsx``
    (same columns), each index also being written as a PDF beside it;
-5. records the anomalies met and a final summary in ``<base>-<date>.log``
+5. writes the finding aid of the mailbox in EAD 2002, ``<base>-<date>.xml``:
+   the mailbox, its years and its mail folders, with their dates and extent;
+6. records the anomalies met and a final summary in ``<base>-<date>.log``
    (the summary is also shown on the console).
 
 Python 3.14. Third-party dependencies: ``packaging``, ``XlsxWriter``, ``fpdf2``.
@@ -45,7 +47,9 @@ import sys
 import tarfile
 import time
 import traceback
+import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from email.header import decode_header
@@ -926,6 +930,201 @@ def check_outputs(output_dir: Path) -> int:
     return 1 if failed else 0
 
 
+# --------------------------------------------------------------------------- #
+# EAD finding aid
+# --------------------------------------------------------------------------- #
+EAD_NS = "urn:isbn:1-931666-22-9"  # EAD 2002, XML Schema version
+XLINK_NS = "http://www.w3.org/1999/xlink"
+XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
+EAD_SCHEMA = "http://www.loc.gov/ead/ead.xsd"
+# the service that holds the archives and gives access to them
+EAD_REPOSITORY = "Archives Départementales d'Ille-et-Vilaine"
+# the code (ISIL, as FranceArchives writes it) of the Archives Départementales
+# d'Ille-et-Vilaine, given as the agency responsible for the finding aid
+EAD_AGENCY_CODE = "FRAD035"
+EAD_ID_PREFIX = "ac-rennes-mail-"  # + "<base>-<date>": the finding aid's <eadid>
+_FR_MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet",
+              "août", "septembre", "octobre", "novembre", "décembre")
+
+
+@dataclass(slots=True)
+class FolderStats:
+    """The messages of a mail folder for one year: their number, their size
+    and the dates of the first and last ones (``None`` if none is dated)."""
+    count: int = 0
+    size: int = 0
+    first: dt.date | None = None
+    last: dt.date | None = None
+
+    def add(self, size: int, day: dt.date | None) -> None:
+        self.count += 1
+        self.size += size
+        self._dates(day, day)
+
+    def merge(self, other: FolderStats) -> None:
+        self.count += other.count
+        self.size += other.size
+        self._dates(other.first, other.last)
+
+    def _dates(self, first: dt.date | None, last: dt.date | None) -> None:
+        if first is not None:
+            self.first = first if self.first is None else min(self.first, first)
+        if last is not None:
+            self.last = last if self.last is None else max(self.last, last)
+
+
+def french_date(day: dt.date) -> str:
+    return f"{'1er' if day.day == 1 else day.day} {_FR_MONTHS[day.month - 1]} {day.year}"
+
+
+def ead_title(address: str, total: FolderStats, day: str) -> str:
+    """The finding aid's title: "Messagerie électronique <address> <years>
+    <day>", the years being "<first>-<last>", or a single year (left out if
+    no message is dated)."""
+    parts = ["Messagerie électronique", address]
+    if total.first is not None and total.last is not None:
+        first, last = total.first.year, total.last.year
+        parts.append(str(first) if first == last else f"{first}-{last}")
+    parts.append(day)
+    return " ".join(p for p in parts if p)
+
+
+def _ead(parent: ET.Element, tag: str, text: str | None = None,
+         **attrs: str) -> ET.Element:
+    element = ET.SubElement(parent, f"{{{EAD_NS}}}{tag}", attrs)
+    element.text = text
+    return element
+
+
+def _ead_did(c: ET.Element, title: str, stats: FolderStats,
+             unitid: str | None = None) -> ET.Element:
+    """The ``<did>`` of a level: identifier, title, dates, extent."""
+    did = _ead(c, "did")
+    if unitid:
+        _ead(did, "unitid", unitid)
+    _ead(did, "unittitle", title)
+    if stats.first is not None and stats.last is not None:
+        text = french_date(stats.first)
+        normal = stats.first.isoformat()
+        if stats.last != stats.first:
+            text += f" - {french_date(stats.last)}"
+            normal += f"/{stats.last.isoformat()}"
+        _ead(did, "unitdate", text, normal=normal, era="ce", calendar="gregorian")
+    physdesc = _ead(did, "physdesc")
+    _ead(physdesc, "extent", f"{thousands(stats.count)} message(s)", unit="messages")
+    _ead(physdesc, "extent", human_bytes(stats.size), unit="octets")
+    return did
+
+
+type FolderTree = dict[str, FolderTree | FolderStats]
+
+
+def folder_tree(folders: dict[str, FolderStats]) -> FolderTree:
+    """Nest a year's folders (``"INBOX/Projets"``...) as they are in the
+    mailbox: name -> sub-folders, the folder's own messages under ``""``."""
+    tree: FolderTree = {}
+    for folder, stats in folders.items():
+        node = tree
+        for part in [] if folder == "." else folder.split("/"):
+            node = node.setdefault(part, {})  # type: ignore[assignment]
+        node[""] = stats
+    return tree
+
+
+def tree_stats(tree: FolderTree) -> FolderStats:
+    """The messages of a folder and of all its sub-folders."""
+    total = FolderStats()
+    for sub in tree.values():
+        total.merge(sub if isinstance(sub, FolderStats) else tree_stats(sub))
+    return total
+
+
+def _ead_folders(parent: ET.Element, tree: FolderTree, path: str, zip_name: str) -> None:
+    """A ``<c level="file">`` for each sub-folder of ``tree``, nested as the
+    folders are; each one's dates and extent cover its sub-folders too."""
+    for name in sorted(n for n in tree if n):
+        sub = tree[name]
+        assert not isinstance(sub, FolderStats)
+        sub_path = f"{path}/{name}"
+        c = _ead(parent, "c", level="file")
+        did = _ead_did(c, name, tree_stats(sub))
+        _ead(did, "physloc", f"{zip_name} : {sub_path}/")
+        _ead_folders(c, sub, sub_path, zip_name)
+
+
+def write_ead(path: Path, ident: str, base: str, address: str, day: str,
+              archive: str, scope_label: str,
+              years: dict[str, dict[str, FolderStats]], zip_names: dict[str, str],
+              index_names: dict[str, str], notes: list[str]) -> None:
+    """Write the finding aid of the run in EAD 2002: the mailbox as a fonds,
+    one series per year (its zip and its index) and, below it, one file per
+    mail folder, with their dates and extent; the messages themselves are
+    described in the indexes. ``years`` maps each year ("unknown" for the
+    messages with no date) and folder to its messages; ``index_names`` holds
+    the global index under "" and each year's under its year; ``address`` is
+    the mailbox's address and ``day`` the run's date, for the title."""
+    ET.register_namespace("", EAD_NS)
+    ET.register_namespace("xlink", XLINK_NS)
+    ET.register_namespace("xsi", XSI_NS)
+    today = dt.datetime.now().astimezone().date()
+    title = f"Messagerie électronique du compte {base}"
+    trees = {year: folder_tree(years[year]) for year in sorted(years)}
+    total = FolderStats()
+    for tree in trees.values():
+        total.merge(tree_stats(tree))
+
+    ead = ET.Element(f"{{{EAD_NS}}}ead",
+                     {f"{{{XSI_NS}}}schemaLocation": f"{EAD_NS} {EAD_SCHEMA}"})
+    header = _ead(ead, "eadheader", countryencoding="iso3166-1",
+                  dateencoding="iso8601", langencoding="iso639-2b",
+                  repositoryencoding="iso15511", scriptencoding="iso15924")
+    _ead(header, "eadid", ident, countrycode="FR", mainagencycode=EAD_AGENCY_CODE)
+    _ead(_ead(_ead(header, "filedesc"), "titlestmt"), "titleproper",
+         ead_title(address, total, day))
+    profile = _ead(header, "profiledesc")
+    creation = _ead(profile, "creation",
+                    f"Instrument de recherche produit par {APP_NAME} {APP_VERSION} le ")
+    _ead(creation, "date", french_date(today), normal=today.isoformat()).tail = "."
+    language = _ead(profile, "langusage", "Instrument de recherche rédigé en ")
+    _ead(language, "language", "français", langcode="fre", scriptcode="Latn").tail = "."
+
+    archdesc = _ead(ead, "archdesc", level="fonds")
+    did = _ead_did(archdesc, title, total, base)
+    _ead(did, "origination", f"Compte de messagerie {base}", label="producteur")
+    _ead(_ead(did, "repository"), "corpname", EAD_REPOSITORY)
+    _ead(_ead(archdesc, "scopecontent"), "p",
+         f"Messages électroniques de la boîte aux lettres {base}, au format EML "
+         "(RFC 5322), avec leurs pièces jointes.")
+    _ead(_ead(archdesc, "arrangement"), "p",
+         "Classement par année (une archive ZIP par année), puis selon la hiérarchie "
+         "des dossiers de la messagerie. Les messages sans date exploitable sont "
+         "regroupés à part.")
+    _ead(_ead(archdesc, "otherfindaid"), "p",
+         f"Index détaillé de tous les messages : {index_names['']}.xlsx et .pdf.")
+    process_info = _ead(archdesc, "processinfo")
+    _ead(process_info, "p",
+         f"Extraction de l'archive {archive} par {APP_NAME} {APP_VERSION} le "
+         f"{french_date(today)}. Années traitées : {scope_label or 'toutes'}.")
+    for note in notes:
+        _ead(process_info, "p", note)
+
+    if trees:
+        dsc = _ead(archdesc, "dsc")
+        for year, tree in trees.items():
+            label = "Messages sans date" if year == "unknown" else f"Année {year}"
+            series = _ead(dsc, "c", level="series")
+            series_did = _ead_did(series, label, tree_stats(tree), f"{base}-{year}")
+            _ead(series_did, "dao", **{f"{{{XLINK_NS}}}type": "simple",
+                                       f"{{{XLINK_NS}}}href": zip_names[year],
+                                       f"{{{XLINK_NS}}}title": f"Archive ZIP ({label})"})
+            _ead(_ead(series, "otherfindaid"), "p",
+                 f"Index détaillé des messages : {index_names[year]}.xlsx et .pdf.")
+            _ead_folders(series, tree, year, zip_names[year])
+
+    ET.indent(ead, space="  ")
+    ET.ElementTree(ead).write(path, encoding="UTF-8", xml_declaration=True)
+
+
 INCOMPLETE_MARKER = "TRAITEMENT-INCOMPLET"  # + "-YYYYMMDD.txt"
 
 
@@ -1045,6 +1244,11 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     # <base>-<year>.zip per year (created lazily, finalised by the ExitStack)
     tables: dict[str, IndexTables] = {}
     zips: dict[str, YearArchive] = {}
+    # year -> mail folder -> its messages, for the EAD finding aid
+    folder_stats: dict[str, dict[str, FolderStats]] = {}
+    # how many messages are sent to each address: the most frequent one is
+    # taken as the mailbox's own, for the title of the finding aid
+    recipients: Counter[str] = Counter()
 
     # marks the outputs as partial if the run stops, once the ExitStack has
     # closed the zips and indexes
@@ -1118,6 +1322,10 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                             outputs.callback(table.close)
                         arcname = yzip.add(folder_posix, stamp, meta.subject, msg, when)
                         location = f"{yzip.path.name}/{arcname}"
+                        recipients.update({a.lower() for a in meta.to_addrs.split(",") if a})
+                        folder_stats.setdefault(year, {}).setdefault(
+                            folder_posix, FolderStats(),
+                        ).add(len(msg), None if when is None else when.date())
 
                         duplicate_of = ""
                         if meta.message_id:
@@ -1165,6 +1373,16 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
     if zips:
         print("Vérification des archives ZIP...")
         problems = verify_zips([zips[y].path for y in sorted(zips)])
+    print("Écriture de l'instrument de recherche EAD...")
+    ead_notes = [(f"Journal du traitement et des anomalies : {name}.log ; empreintes "
+                  f"SHA-256 de chaque fichier : {name}.sha256.")]
+    if hit_limit:
+        ead_notes.append(f"Traitement partiel : arrêt après {thousands(total)} messages.")
+    address = recipients.most_common(1)[0][0] if recipients else ""
+    write_ead(base_dir / f"{name}.xml", f"{EAD_ID_PREFIX}{name}", base, address, day,
+              archive.name, scope_label, folder_stats,
+              {y: z.path.name for y, z in zips.items()},
+              {"": name, **{y: f"{base}-{y}-{day}" for y in zips}}, ead_notes)
     with report.path.open("a", encoding="utf-8", newline="\r\n") as log:
         def show(text: str = "", log_text: str | None = None) -> None:
             """Console and journal; ``log_text`` replaces ``text`` in the
@@ -1195,6 +1413,7 @@ def process(base: str, archives_dir: Path, tmp_dir: Path, output_dir: Path,
                 show(f"    {problem}")
         elif zips:
             show("  Vérification des ZIP : OK")
+        show(f"  Instrument de recherche EAD : {name}.xml")
         show(f"  Empreintes SHA-256 : {name}.sha256")
     print("Calcul des empreintes SHA-256...")
     sums_path = base_dir / f"{name}.sha256"
