@@ -1,5 +1,10 @@
 # ac-rennes-mail-extract changelog
 
+## Version 1.3.0 (2026-12-17)
+
+- Instrument de recherche EAD 2002 de chaque boîte (`<compte>-AAAAMMJJ.xml`), fonds décrit par son adresse mél
+- Version CSV de chaque index XLSX (UTF-8 avec BOM, séparateur point-virgule)
+
 ## Version 1.2.1 (2026-12-17)
 
 - Date du traitement ajoutée à la fin du nom du dossier de sortie et de tous ses fichiers (`<compte>-AAAAMMJJ`)
